@@ -240,19 +240,36 @@ fn brain_wrap_auto_captures_negative_knowledge_and_recovery() {
     std::fs::create_dir_all(&work_dir).unwrap();
     let bin = brain_bin();
 
+    #[cfg(windows)]
+    let (fail_args, pass_args): (&[&str], &[&str]) = (
+        &[
+            "wrap",
+            "--",
+            "cmd",
+            "/C",
+            "echo boom assertion 1>&2 & exit 2",
+        ],
+        &["wrap", "--", "cmd", "/C", "echo all green"],
+    );
+    #[cfg(not(windows))]
+    let (fail_args, pass_args): (&[&str], &[&str]) = (
+        &[
+            "wrap",
+            "--",
+            "sh",
+            "-c",
+            "echo 'boom assertion' >&2; exit 2",
+        ],
+        &["wrap", "--", "sh", "-c", "echo 'all green'"],
+    );
+
     // 1. Wrapped failing command exits with non-zero and records a Negative memory + L0 cache entry.
     let fail = Command::new(bin)
         .arg("--data-dir")
         .arg(&data_dir)
         .arg("--cwd")
         .arg(&work_dir)
-        .args([
-            "wrap",
-            "--",
-            "sh",
-            "-c",
-            "echo 'boom assertion' >&2; exit 2",
-        ])
+        .args(fail_args)
         .output()
         .unwrap();
     assert_eq!(fail.status.code(), Some(2));
@@ -263,7 +280,7 @@ fn brain_wrap_auto_captures_negative_knowledge_and_recovery() {
         .arg(&data_dir)
         .arg("--cwd")
         .arg(&work_dir)
-        .args(["wrap", "--", "sh", "-c", "echo 'all green'"])
+        .args(pass_args)
         .output()
         .unwrap();
     assert!(pass.status.success());

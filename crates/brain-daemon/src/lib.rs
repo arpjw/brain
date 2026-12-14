@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
 use brain_core::{BrainError, CreateCheckpointRequest, CreateMemoryRequest, MemoryScope, Result};
@@ -326,6 +327,10 @@ impl DaemonClient {
         Self {
             socket_path: socket_path.into(),
         }
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
     }
 
     #[cfg(unix)]
