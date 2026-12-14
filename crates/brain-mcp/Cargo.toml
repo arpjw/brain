@@ -1,0 +1,22 @@
+[package]
+name = "brain-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standards-compliant Model Context Protocol (MCP) stdio server for brain."
+
+[lints]
+workspace = true
+
+[dependencies]
+brain-core.workspace = true
+brain-retrieval.workspace = true
+brain-store.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,30 @@
+[package]
+name = "brain-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Command-line interface, MCP entrypoint, hook ingestion, and harness config generator for brain."
+
+[[bin]]
+name = "brain"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+brain-core.workspace = true
+brain-mcp.workspace = true
+brain-retrieval.workspace = true
+brain-store.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

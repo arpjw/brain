@@ -1,0 +1,1015 @@
+mod integrations;
+
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use brain_core::{
+    AgentIdentity, BrainConfig, BrainError, CheckpointId, ConflictId, ConflictStatus,
+    CreateCheckpointRequest, CreateHandoffRequest, CreateMemoryRequest, EventKind, Importance,
+    IngestEventRequest, MemoryId, MemoryKind, MemoryScope, MemoryStatus, ProjectIdentity,
+    Provenance, Result, ReviseMemoryRequest, SourceKind,
+};
+use brain_mcp::{McpServer, McpServerConfig};
+use brain_retrieval::{ContextRequest, SearchQuery, assemble_context, search_memories};
+use brain_store::{BrainStore, ExportFormat, export_memories, import_memories};
+use chrono::Utc;
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+
+use crate::integrations::{
+    compatibility_matrix, disconnect_json_config, generate_config_snippet, write_config_file,
+};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "brain",
+    version,
+    about = "One memory. Any agent. Local-first cross-agent persistent memory runtime."
+)]
+struct Cli {
+    /// Override data directory (or set BRAIN_DATA_DIR).
+    #[arg(long, global = true, env = "BRAIN_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+
+    /// Path to TOML configuration file (or set BRAIN_CONFIG).
+    #[arg(long, global = true, env = "BRAIN_CONFIG")]
+    config: Option<PathBuf>,
+
+    /// Working directory for Git project detection (defaults to current dir).
+    #[arg(long, global = true)]
+    cwd: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Suppress non-essential human output.
+    #[arg(short, long, global = true)]
+    quiet: bool,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Initialize local brain storage and register the current project.
+    Init,
+    /// Show storage status and memory counts for the current scope.
+    Status {
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Run SQLite integrity, WAL, and FTS5 consistency diagnostics.
+    Doctor,
+    /// Persist a new structured memory.
+    Remember {
+        /// Memory content.
+        content: String,
+        #[arg(long, default_value = "semantic")]
+        kind: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value = "normal")]
+        importance: String,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long)]
+        supersedes: Option<String>,
+        #[arg(long, default_value = "user_declared")]
+        source: String,
+        #[arg(long, default_value = "cli")]
+        harness: String,
+    },
+    /// Recall relevant memories for a query (alias: search).
+    #[command(alias = "search")]
+    Recall {
+        query: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long = "kind")]
+        kinds: Vec<String>,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long)]
+        include_historical: bool,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// Assemble a compact, token-budgeted context package for an agent.
+    Context {
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long = "file")]
+        files: Vec<String>,
+        #[arg(long)]
+        budget: Option<usize>,
+    },
+    /// Create or list task checkpoints.
+    Checkpoint {
+        #[arg(long)]
+        objective: Option<String>,
+        #[arg(long, default_value = "in_progress")]
+        status: String,
+        #[arg(long = "completed")]
+        completed: Vec<String>,
+        #[arg(long = "remaining")]
+        remaining: Vec<String>,
+        #[arg(long = "blocker")]
+        blockers: Vec<String>,
+        #[arg(long = "file")]
+        files: Vec<String>,
+        #[arg(long = "decision")]
+        decisions: Vec<String>,
+        #[arg(long = "failed-attempt")]
+        failed_attempts: Vec<String>,
+        #[arg(long)]
+        next_action: Option<String>,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value = "cli")]
+        harness: String,
+        #[arg(long)]
+        list: bool,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Create or inspect cross-agent handoff packages.
+    Handoff {
+        #[arg(long)]
+        summary: Option<String>,
+        #[arg(long)]
+        to_harness: Option<String>,
+        #[arg(long)]
+        checkpoint_id: Option<String>,
+        #[arg(long = "warning")]
+        warnings: Vec<String>,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value = "cli")]
+        harness: String,
+    },
+    /// Inspect revision history for a memory or list recent memories.
+    History {
+        memory_id: Option<String>,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        include_historical: bool,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Revise an existing memory with optional optimistic revision checking.
+    Revise {
+        memory_id: String,
+        #[arg(long)]
+        content: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// List, record, or resolve memory contradictions.
+    Conflicts {
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        record_a: Option<String>,
+        #[arg(long)]
+        record_b: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        resolve: Option<String>,
+    },
+    /// Forget a memory (logical retraction by default; --purge removes row from SQLite).
+    Forget {
+        memory_id: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        purge: bool,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Export memories in JSON, JSONL, or Markdown format.
+    Export {
+        #[arg(long, default_value = "jsonl")]
+        format: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        include_historical: bool,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Validate and import memories from JSON or JSONL within the authorized scope.
+    Import {
+        file: PathBuf,
+        #[arg(long, default_value = "jsonl")]
+        format: String,
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Ingest a normalized event or harness hook payload from stdin or --file.
+    Ingest {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long, default_value = "normalized")]
+        format: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
+    /// Generate safe MCP/hook configuration for an agent harness (dry-run by default).
+    Connect {
+        harness: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        brain_bin: Option<String>,
+    },
+    /// Remove the brain entry from a target JSON harness configuration file.
+    Disconnect {
+        harness: String,
+        #[arg(long)]
+        target: Option<PathBuf>,
+    },
+    /// Print supported harness compatibility matrix.
+    Integrations,
+    /// Run the Model Context Protocol (MCP) server over stdio.
+    Mcp {
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value = "mcp-client")]
+        harness: String,
+    },
+}
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_writer(io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let cfg = BrainConfig::load(cli.config.as_deref(), cli.data_dir.as_deref())?;
+    let cwd = match cli.cwd {
+        Some(p) => p,
+        None => std::env::current_dir()?,
+    };
+    let project = ProjectIdentity::detect(&cwd);
+    let db_path = cfg.database_path();
+
+    let open_store = || -> Result<BrainStore> {
+        BrainStore::open_with_options(
+            &db_path,
+            cfg.storage.busy_timeout_ms,
+            cfg.privacy.redact_secrets,
+        )
+    };
+
+    let resolve_scope = |spec: Option<&str>, prefer_repo: bool| -> Result<MemoryScope> {
+        if let Some(s) = spec {
+            MemoryScope::parse_cli(s, Some(&project.repository_id), project.branch.as_deref())
+        } else if prefer_repo {
+            Ok(project.repository_scope())
+        } else {
+            Ok(project.active_scope())
+        }
+    };
+
+    match cli.command {
+        Commands::Init => {
+            let store = open_store()?;
+            store.upsert_project(&project)?;
+            let summary = store.status_summary(Some(&project.active_scope()))?;
+            if cli.json {
+                print_json(&json!({
+                    "initialized": true,
+                    "database_path": db_path,
+                    "project": project,
+                    "status": summary
+                }))?;
+            } else if !cli.quiet {
+                println!("Initialized brain database at {}", db_path.display());
+                println!(
+                    "Detected project: {} (git={}, branch={})",
+                    project.repository_id,
+                    project.is_git,
+                    project.branch.as_deref().unwrap_or("none")
+                );
+            }
+        }
+        Commands::Status { scope, all } => {
+            let store = open_store()?;
+            let target = if all {
+                None
+            } else {
+                Some(resolve_scope(scope.as_deref(), false)?)
+            };
+            let summary = store.status_summary(target.as_ref())?;
+            if cli.json {
+                print_json(&json!({
+                    "project": project,
+                    "scope": target,
+                    "status": summary
+                }))?;
+            } else {
+                println!("Database: {}", db_path.display());
+                println!(
+                    "Scope: {}",
+                    target
+                        .as_ref()
+                        .map_or_else(|| "all".to_string(), MemoryScope::canonical_key)
+                );
+                println!(
+                    "Memories: {} current, {} historical ({} total)",
+                    summary.current_memories, summary.historical_memories, summary.total_memories
+                );
+                println!(
+                    "Checkpoints: {} | Handoffs: {} | Open conflicts: {} | Events: {}",
+                    summary.checkpoints, summary.handoffs, summary.open_conflicts, summary.events
+                );
+            }
+        }
+        Commands::Doctor => {
+            let store = open_store()?;
+            let report = store.doctor()?;
+            if cli.json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "Doctor: {} (integrity={}, journal_mode={}, fk={}, schema=v{}, fts_sync={})",
+                    if report.ok { "OK" } else { "ISSUES_FOUND" },
+                    report.integrity_check,
+                    report.journal_mode,
+                    report.foreign_keys,
+                    report.schema_version,
+                    report.fts_in_sync
+                );
+                for note in &report.notes {
+                    println!("  - {note}");
+                }
+            }
+            if !report.ok {
+                return Err(BrainError::Storage("brain doctor reported issues".into()));
+            }
+        }
+        Commands::Remember {
+            content,
+            kind,
+            title,
+            scope,
+            importance,
+            tags,
+            supersedes,
+            source,
+            harness,
+        } => {
+            let mut store = open_store()?;
+            store.upsert_project(&project)?;
+            let parsed_scope = resolve_scope(scope.as_deref(), true)?;
+            let parsed_kind: MemoryKind = kind.parse()?;
+            let parsed_imp: Importance = importance.parse()?;
+            let parsed_src: SourceKind = source.parse()?;
+            let parsed_sup = supersedes.as_deref().map(MemoryId::parse).transpose()?;
+
+            let provenance = Provenance {
+                source_kind: parsed_src,
+                agent: Some(AgentIdentity::new(harness)),
+                session_id: None,
+                event_id: None,
+                repository_id: parsed_scope.repository_id().cloned(),
+                commit: project.head_commit.clone(),
+                recorded_at: Utc::now(),
+            };
+
+            let outcome = store.remember(CreateMemoryRequest {
+                kind: parsed_kind,
+                scope: parsed_scope,
+                title,
+                content,
+                status: None,
+                provenance,
+                evidence: Vec::new(),
+                tags,
+                importance: parsed_imp,
+                confidence: None,
+                valid_from: None,
+                valid_until: None,
+                supersedes: parsed_sup,
+            })?;
+
+            if cli.json {
+                print_json(&outcome)?;
+            } else if !cli.quiet {
+                let verb = if outcome.deduplicated {
+                    "Deduplicated existing"
+                } else {
+                    "Stored"
+                };
+                println!(
+                    "{verb} {} memory {} [scope={}, status={}]",
+                    outcome.memory.kind,
+                    outcome.memory.id,
+                    outcome.memory.scope.canonical_key(),
+                    outcome.memory.status
+                );
+                if outcome.redactions_applied > 0 {
+                    eprintln!(
+                        "note: redacted {} sensitive token(s) before persistence",
+                        outcome.redactions_applied
+                    );
+                }
+            }
+        }
+        Commands::Recall {
+            query,
+            scope,
+            kinds,
+            tags,
+            include_historical,
+            limit,
+            offset,
+        } => {
+            let store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            let parsed_kinds = kinds
+                .iter()
+                .map(|k| k.parse::<MemoryKind>())
+                .collect::<Result<Vec<_>>>()?;
+
+            let resp = search_memories(
+                &store,
+                &SearchQuery {
+                    query,
+                    authorized_scope: parsed_scope,
+                    kinds: parsed_kinds,
+                    statuses: Vec::new(),
+                    tags,
+                    include_historical,
+                    since: None,
+                    until: None,
+                    limit,
+                    offset,
+                },
+            )?;
+
+            if cli.json {
+                print_json(&resp)?;
+            } else if resp.hits.is_empty() {
+                if !cli.quiet {
+                    println!("No matching memories found.");
+                }
+            } else {
+                for hit in &resp.hits {
+                    let m = &hit.memory;
+                    let title = m
+                        .title
+                        .as_deref()
+                        .map(|t| format!("{t}: "))
+                        .unwrap_or_default();
+                    println!(
+                        "[{}] ({}:{}|score={:.2}) {}{} [scope={}]",
+                        m.id,
+                        m.kind,
+                        m.status,
+                        hit.score,
+                        title,
+                        m.content,
+                        m.scope.canonical_key()
+                    );
+                }
+            }
+        }
+        Commands::Context {
+            query,
+            task,
+            scope,
+            files,
+            budget,
+        } => {
+            let store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            let pkg = assemble_context(
+                &store,
+                &ContextRequest {
+                    authorized_scope: parsed_scope,
+                    query,
+                    task,
+                    relevant_files: files,
+                    preferred_kinds: Vec::new(),
+                    token_budget: budget.unwrap_or(cfg.retrieval.default_context_budget),
+                    include_checkpoint: true,
+                    include_handoff: true,
+                },
+            )?;
+            if cli.json {
+                print_json(&pkg)?;
+            } else {
+                print!("{}", pkg.rendered_text);
+            }
+        }
+        Commands::Checkpoint {
+            objective,
+            status,
+            completed,
+            remaining,
+            blockers,
+            files,
+            decisions,
+            failed_attempts,
+            next_action,
+            scope,
+            harness,
+            list,
+            limit,
+        } => {
+            let store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            let obj_opt = if list { None } else { objective };
+            if let Some(obj) = obj_opt {
+                let chk = store.create_checkpoint(CreateCheckpointRequest {
+                    task_id: None,
+                    session_id: None,
+                    scope: parsed_scope,
+                    agent: AgentIdentity::new(harness),
+                    objective: obj,
+                    status,
+                    completed,
+                    remaining,
+                    blockers,
+                    relevant_files: files,
+                    decisions,
+                    failed_attempts,
+                    open_questions: Vec::new(),
+                    next_action,
+                    associated_memories: Vec::new(),
+                    evidence: Vec::new(),
+                })?;
+                if cli.json {
+                    print_json(&chk)?;
+                } else if !cli.quiet {
+                    println!("Created checkpoint {} [scope={}]", chk.id, chk.scope);
+                }
+            } else {
+                let items = store.list_checkpoints(&parsed_scope, limit)?;
+                if cli.json {
+                    print_json(&items)?;
+                } else if items.is_empty() {
+                    println!("No checkpoints found.");
+                } else {
+                    for chk in items {
+                        println!(
+                            "[{}] ({}) {} [from={}, at={}]",
+                            chk.id,
+                            chk.status,
+                            chk.objective,
+                            chk.agent.harness,
+                            chk.created_at.to_rfc3339()
+                        );
+                    }
+                }
+            }
+        }
+        Commands::Handoff {
+            summary,
+            to_harness,
+            checkpoint_id,
+            warnings,
+            scope,
+            harness,
+        } => {
+            let store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            if let Some(summary_text) = summary {
+                let chk_id = checkpoint_id
+                    .as_deref()
+                    .map(CheckpointId::parse)
+                    .transpose()?;
+                let hnd = store.create_handoff(CreateHandoffRequest {
+                    scope: parsed_scope,
+                    from_agent: AgentIdentity::new(harness),
+                    to_harness,
+                    checkpoint_id: chk_id,
+                    summary: summary_text,
+                    memory_ids: Vec::new(),
+                    warnings,
+                })?;
+                if cli.json {
+                    print_json(&hnd)?;
+                } else if !cli.quiet {
+                    println!("Created handoff {} [scope={}]", hnd.id, hnd.scope);
+                }
+            } else {
+                let items = store.list_handoffs(&parsed_scope, 5)?;
+                if cli.json {
+                    print_json(&items)?;
+                } else if items.is_empty() {
+                    println!("No handoffs found.");
+                } else {
+                    for h in items {
+                        println!(
+                            "[{}] from={} to={} — {}",
+                            h.id,
+                            h.from_agent.harness,
+                            h.to_harness.as_deref().unwrap_or("any"),
+                            h.summary
+                        );
+                    }
+                }
+            }
+        }
+        Commands::History {
+            memory_id,
+            scope,
+            include_historical,
+            limit,
+        } => {
+            let store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            if let Some(id_str) = memory_id {
+                let id = MemoryId::parse(id_str)?;
+                let _ = store.get_memory_scoped(&id, &parsed_scope)?;
+                let revs = store.memory_history(&id)?;
+                if cli.json {
+                    print_json(&revs)?;
+                } else {
+                    for rev in revs {
+                        println!(
+                            "rev {} [{}] ({}) — {}",
+                            rev.revision,
+                            rev.status,
+                            rev.recorded_at.to_rfc3339(),
+                            rev.content
+                        );
+                    }
+                }
+            } else {
+                let mems = store.list_memories(&parsed_scope, include_historical, limit, 0)?;
+                if cli.json {
+                    print_json(&mems)?;
+                } else {
+                    for m in mems {
+                        println!(
+                            "[{}] rev={} ({}:{}) {}",
+                            m.id, m.revision, m.kind, m.status, m.content
+                        );
+                    }
+                }
+            }
+        }
+        Commands::Revise {
+            memory_id,
+            content,
+            title,
+            status,
+            expected_revision,
+            reason,
+        } => {
+            let mut store = open_store()?;
+            let id = MemoryId::parse(memory_id)?;
+            let parsed_status = status
+                .as_deref()
+                .map(str::parse::<MemoryStatus>)
+                .transpose()?;
+            let updated = store.revise_memory(ReviseMemoryRequest {
+                memory_id: id,
+                expected_revision,
+                title,
+                content,
+                status: parsed_status,
+                tags: None,
+                importance: None,
+                reason,
+            })?;
+            if cli.json {
+                print_json(&updated)?;
+            } else if !cli.quiet {
+                println!(
+                    "Revised {} to rev {} [status={}]",
+                    updated.id, updated.revision, updated.status
+                );
+            }
+        }
+        Commands::Conflicts {
+            scope,
+            all,
+            record_a,
+            record_b,
+            description,
+            resolve,
+        } => {
+            let mut store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            if let (Some(a), Some(b)) = (record_a, record_b) {
+                let conflict = store.record_conflict(
+                    &MemoryId::parse(a)?,
+                    &MemoryId::parse(b)?,
+                    description.unwrap_or_else(|| "recorded contradiction".into()),
+                )?;
+                if cli.json {
+                    print_json(&conflict)?;
+                } else if !cli.quiet {
+                    println!("Recorded conflict {}", conflict.id);
+                }
+            } else if let Some(cid) = resolve {
+                store.resolve_conflict(&ConflictId::parse(cid)?, ConflictStatus::Resolved)?;
+                if cli.json {
+                    print_json(&json!({ "resolved": true }))?;
+                } else if !cli.quiet {
+                    println!("Resolved conflict.");
+                }
+            } else {
+                let items = store.list_conflicts(&parsed_scope, !all)?;
+                if cli.json {
+                    print_json(&items)?;
+                } else if items.is_empty() {
+                    println!("No conflicts found.");
+                } else {
+                    for c in items {
+                        println!(
+                            "[{}] ({:?}) {} vs {} — {}",
+                            c.id, c.status, c.memory_a, c.memory_b, c.description
+                        );
+                    }
+                }
+            }
+        }
+        Commands::Forget {
+            memory_id,
+            scope,
+            purge,
+            reason,
+        } => {
+            let mut store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            let id = MemoryId::parse(memory_id)?;
+            store.forget_memory(&id, &parsed_scope, purge, reason.as_deref())?;
+            if cli.json {
+                print_json(&json!({ "id": id, "purged": purge }))?;
+            } else if !cli.quiet {
+                let action = if purge { "Purged" } else { "Retracted" };
+                println!("{action} memory {id}");
+            }
+        }
+        Commands::Export {
+            format,
+            scope,
+            include_historical,
+            output,
+        } => {
+            let store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            let fmt: ExportFormat = format.parse()?;
+            let data = export_memories(&store, &parsed_scope, include_historical, fmt)?;
+            if let Some(path) = output {
+                std::fs::write(&path, &data)?;
+                if !cli.quiet {
+                    println!("Exported memories to {}", path.display());
+                }
+            } else {
+                print!("{data}");
+            }
+        }
+        Commands::Import {
+            file,
+            format,
+            scope,
+        } => {
+            let mut store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            let fmt: ExportFormat = format.parse()?;
+            let raw = std::fs::read_to_string(&file)?;
+            let report = import_memories(&mut store, &raw, fmt, &parsed_scope)?;
+            if cli.json {
+                print_json(&report)?;
+            } else if !cli.quiet {
+                println!(
+                    "Imported {} memories ({} deduplicated, {} redactions)",
+                    report.imported, report.deduplicated, report.redactions_applied
+                );
+            }
+        }
+        Commands::Ingest {
+            file,
+            format,
+            scope,
+            idempotency_key,
+        } => {
+            let mut store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            let raw = if let Some(path) = file {
+                std::fs::read_to_string(path)?
+            } else {
+                let mut buf = String::new();
+                io::stdin().read_to_string(&mut buf)?;
+                buf
+            };
+            let req = parse_ingest_payload(&raw, &format, parsed_scope, idempotency_key)?;
+            let outcome = store.ingest_event(req)?;
+            if cli.json {
+                print_json(&outcome)?;
+            } else if !cli.quiet {
+                println!(
+                    "Ingested event {} (kind={}, duplicate={}, extracted={})",
+                    outcome.event.id,
+                    outcome.event.kind,
+                    outcome.duplicate,
+                    outcome.extracted_memories.len()
+                );
+            }
+        }
+        Commands::Connect {
+            harness,
+            output,
+            brain_bin,
+        } => {
+            let bin = brain_bin.unwrap_or_else(|| "brain".to_string());
+            let snippet = generate_config_snippet(&harness, &bin, cli.data_dir.as_deref())?;
+            if let Some(target) = output {
+                write_config_file(&target, &snippet)?;
+                if cli.json {
+                    print_json(&json!({ "harness": harness, "written_to": target }))?;
+                } else if !cli.quiet {
+                    println!("Wrote {harness} configuration to {}", target.display());
+                }
+            } else if cli.json {
+                print_json(&json!({ "harness": harness, "dry_run": true, "snippet": snippet }))?;
+            } else {
+                print!("{snippet}");
+            }
+        }
+        Commands::Disconnect { harness, target } => {
+            if let Some(path) = target {
+                let removed = disconnect_json_config(&path)?;
+                if cli.json {
+                    print_json(&json!({ "harness": harness, "target": path, "removed": removed }))?;
+                } else if !cli.quiet {
+                    println!(
+                        "{}",
+                        if removed {
+                            format!("Removed brain entry from {}", path.display())
+                        } else {
+                            format!("No brain entry found in {}", path.display())
+                        }
+                    );
+                }
+            } else {
+                println!(
+                    "Pass --target <config-file> to remove the brain entry for {harness} without modifying global defaults."
+                );
+            }
+        }
+        Commands::Integrations => {
+            let matrix = compatibility_matrix();
+            if cli.json {
+                print_json(&matrix)?;
+            } else {
+                println!("{:<14} {:<18} {:<22} CONFIG", "HARNESS", "MCP", "HOOKS");
+                for row in matrix {
+                    println!(
+                        "{:<14} {:<18} {:<22} {}",
+                        row.harness, row.mcp_status, row.lifecycle_hooks_status, row.config_format
+                    );
+                }
+            }
+        }
+        Commands::Mcp { scope, harness } => {
+            let store = open_store()?;
+            store.upsert_project(&project)?;
+            let authorized_scope = resolve_scope(scope.as_deref(), false)?;
+            let mut server = McpServer::new(
+                store,
+                McpServerConfig {
+                    authorized_scope,
+                    project: Some(project),
+                    default_harness: harness,
+                    default_context_budget: cfg.retrieval.default_context_budget,
+                },
+            );
+            let stdin = io::stdin();
+            let stdout = io::stdout();
+            server.serve_io(stdin.lock(), stdout.lock())?;
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_ingest_payload(
+    raw: &str,
+    format: &str,
+    scope: MemoryScope,
+    idempotency_key: Option<String>,
+) -> Result<IngestEventRequest> {
+    let val: Value = serde_json::from_str(raw)
+        .map_err(|e| BrainError::Validation(format!("invalid JSON event payload: {e}")))?;
+
+    match format {
+        "normalized" => {
+            let kind_str = val
+                .get("kind")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrainError::Validation("normalized event missing 'kind'".into()))?;
+            let harness = val
+                .get("harness")
+                .and_then(Value::as_str)
+                .unwrap_or("external");
+            let key = idempotency_key.or_else(|| {
+                val.get("idempotency_key")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+            });
+            let payload = val.get("payload").cloned().unwrap_or_else(|| json!({}));
+            Ok(IngestEventRequest {
+                kind: kind_str.parse()?,
+                source: AgentIdentity::new(harness),
+                session_id: None,
+                scope,
+                idempotency_key: key,
+                timestamp: None,
+                payload,
+            })
+        }
+        "claude-hook" => {
+            // Translate Claude Code hook JSON without retaining raw transcripts.
+            let hook_event = val
+                .get("hook_event_name")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let kind = match hook_event {
+                "SessionStart" => EventKind::SessionStarted,
+                "Stop" | "SessionEnd" => EventKind::SessionEnded,
+                "PostToolUse" => EventKind::ToolExecuted,
+                other => EventKind::Unknown(format!("claude_hook.{other}")),
+            };
+            let tool_name = val.get("tool_name").and_then(Value::as_str);
+            let session_ref = val.get("session_id").and_then(Value::as_str);
+            let key = idempotency_key.or_else(|| {
+                session_ref
+                    .map(|s| format!("claude:{hook_event}:{s}:{}", tool_name.unwrap_or("none")))
+            });
+            // Strip any raw transcript path or verbose tool output to respect privacy defaults.
+            let compact_payload = json!({
+                "hook_event_name": hook_event,
+                "tool_name": tool_name,
+                "session_ref": session_ref,
+            });
+            Ok(IngestEventRequest {
+                kind,
+                source: AgentIdentity::new("claude-code"),
+                session_id: None,
+                scope,
+                idempotency_key: key,
+                timestamp: None,
+                payload: compact_payload,
+            })
+        }
+        other => Err(BrainError::Validation(format!(
+            "unsupported ingest format '{other}'; expected 'normalized' or 'claude-hook'"
+        ))),
+    }
+}
+
+fn print_json<T: serde::Serialize>(val: &T) -> Result<()> {
+    let text =
+        serde_json::to_string_pretty(val).map_err(|e| BrainError::Serialization(e.to_string()))?;
+    println!("{text}");
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn _ensure_path_used(_: &Path) {}

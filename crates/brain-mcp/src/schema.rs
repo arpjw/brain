@@ -1,0 +1,174 @@
+use serde_json::{Value, json};
+
+/// Return the MCP `tools/list` definitions with concise descriptions and strict JSON Schemas.
+pub fn tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "brain_remember",
+            "description": "Persist a structured memory (decision, semantic fact, negative finding, procedure, episodic event, working state, or preference) with provenance and automatic secret redaction.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "content": { "type": "string", "description": "Memory content (max 32 KiB)." },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["semantic", "episodic", "procedural", "decision", "working", "preference", "negative"],
+                        "default": "semantic"
+                    },
+                    "title": { "type": "string", "description": "Optional short title (max 256 bytes)." },
+                    "scope": { "type": "string", "description": "Optional scope: global, repo, branch, task:<id>, or session:<id>. Defaults to current repository/branch scope." },
+                    "importance": { "type": "string", "enum": ["low", "normal", "high", "critical"], "default": "normal" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "supersedes": { "type": "string", "description": "Optional MemoryId that this new memory supersedes." },
+                    "source_kind": { "type": "string", "enum": ["user_declared", "tool_observed", "agent_inferred"], "default": "agent_inferred" },
+                    "harness": { "type": "string", "description": "Calling agent harness name (e.g. codex, claude-code, cursor)." }
+                },
+                "required": ["content"]
+            }
+        }),
+        json!({
+            "name": "brain_recall",
+            "description": "Search authorized persistent memories using scoped lexical retrieval and multi-signal ranking. Excludes superseded/retracted memories unless include_historical is true.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Natural language or keyword query." },
+                    "scope": { "type": "string", "description": "Optional scope within authorized boundary." },
+                    "kinds": { "type": "array", "items": { "type": "string" } },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "include_historical": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "brain_context",
+            "description": "Assemble a compact, token-budgeted context package for the current project/task (decisions, active checkpoint, handoff, negative knowledge, facts) framed as untrusted data.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "task": { "type": "string" },
+                    "scope": { "type": "string" },
+                    "relevant_files": { "type": "array", "items": { "type": "string" } },
+                    "token_budget": { "type": "integer", "minimum": 128, "maximum": 32000, "default": 4000 }
+                }
+            }
+        }),
+        json!({
+            "name": "brain_checkpoint",
+            "description": "Create a structured task checkpoint for cross-session and cross-agent continuity.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "objective": { "type": "string" },
+                    "status": { "type": "string", "default": "in_progress" },
+                    "completed": { "type": "array", "items": { "type": "string" } },
+                    "remaining": { "type": "array", "items": { "type": "string" } },
+                    "blockers": { "type": "array", "items": { "type": "string" } },
+                    "relevant_files": { "type": "array", "items": { "type": "string" } },
+                    "decisions": { "type": "array", "items": { "type": "string" } },
+                    "failed_attempts": { "type": "array", "items": { "type": "string" } },
+                    "next_action": { "type": "string" },
+                    "scope": { "type": "string" },
+                    "harness": { "type": "string" }
+                },
+                "required": ["objective"]
+            }
+        }),
+        json!({
+            "name": "brain_handoff",
+            "description": "Create or retrieve a cross-agent handoff package (never grants privileges or auto-executes instructions).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "latest"], "default": "latest" },
+                    "summary": { "type": "string", "description": "Required when action=create." },
+                    "to_harness": { "type": "string" },
+                    "checkpoint_id": { "type": "string" },
+                    "warnings": { "type": "array", "items": { "type": "string" } },
+                    "scope": { "type": "string" },
+                    "harness": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "brain_revise",
+            "description": "Revise an existing memory's content, title, status, or tags with optional optimistic revision checking.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "memory_id": { "type": "string" },
+                    "expected_revision": { "type": "integer", "minimum": 1 },
+                    "title": { "type": "string" },
+                    "content": { "type": "string" },
+                    "status": { "type": "string", "enum": ["proposed", "active", "verified", "disputed", "superseded", "retracted", "expired"] },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "reason": { "type": "string" }
+                },
+                "required": ["memory_id"]
+            }
+        }),
+        json!({
+            "name": "brain_forget",
+            "description": "Logically retract a memory within the authorized scope and remove it from active search indexes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "memory_id": { "type": "string" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["memory_id"]
+            }
+        }),
+        json!({
+            "name": "brain_history",
+            "description": "Inspect immutable revision history for a specific memory within the authorized scope.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "memory_id": { "type": "string" }
+                },
+                "required": ["memory_id"]
+            }
+        }),
+        json!({
+            "name": "brain_conflicts",
+            "description": "List open or historical memory contradictions in the authorized scope.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "open_only": { "type": "boolean", "default": true }
+                }
+            }
+        }),
+        json!({
+            "name": "brain_status",
+            "description": "Return storage and memory counts for the authorized scope.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+    ]
+}
+
+/// Return MCP `resources/list` definitions.
+pub fn resource_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "uri": "brain://context/current",
+            "name": "Current Project Memory Context",
+            "description": "Budgeted persistent memory context package (decisions, active checkpoint, negative knowledge, facts) for the current project.",
+            "mimeType": "text/plain"
+        }),
+        json!({
+            "uri": "brain://status",
+            "name": "Brain Runtime Status",
+            "description": "JSON summary of stored memories, checkpoints, handoffs, and open conflicts in the current scope.",
+            "mimeType": "application/json"
+        }),
+    ]
+}

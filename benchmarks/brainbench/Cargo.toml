@@ -1,0 +1,24 @@
+[package]
+name = "brainbench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic cross-agent memory evaluation and latency benchmark suite for brain."
+
+[[bin]]
+name = "brainbench"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+brain-core.workspace = true
+brain-retrieval.workspace = true
+brain-store.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
