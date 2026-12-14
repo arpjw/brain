@@ -8,13 +8,18 @@
 //! - Sessions, task checkpoints, cross-agent handoffs, and idempotent event ingestion.
 //! - Validated JSON, JSONL, and Markdown export/import.
 
+pub mod event_log;
 pub mod export;
 pub mod migrations;
 pub mod store;
 
+pub use event_log::{
+    EventKindStat, EventLogDescription, EventNote, EventRecord, EventSearchHit, HotCacheEntry,
+    SessionSummary, SqlQueryResult,
+};
 pub use export::{ExportBundle, ExportFormat, ImportReport, export_memories, import_memories};
 pub use migrations::LATEST_MIGRATION_VERSION;
 pub use store::{
-    BrainStore, DoctorReport, IngestOutcome, MemoryLink, RememberOutcome, StatusSummary,
-    SweepReport,
+    AccessStatsMap, BrainStore, DoctorReport, IngestOutcome, MemoryLink, RememberOutcome,
+    StatusSummary, SweepReport,
 };

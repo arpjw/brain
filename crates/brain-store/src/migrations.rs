@@ -1,7 +1,7 @@
 use brain_core::{BrainError, Result};
 use rusqlite::Connection;
 
-pub const LATEST_MIGRATION_VERSION: u32 = 2;
+pub const LATEST_MIGRATION_VERSION: u32 = 3;
 
 struct Migration {
     version: u32,
@@ -174,6 +174,71 @@ CREATE TABLE IF NOT EXISTS memory_links (
 );
 
 CREATE INDEX IF NOT EXISTS idx_memory_links_to ON memory_links(to_id);
+",
+    },
+    Migration {
+        version: 3,
+        name: "bitter_lesson_l0_l1_l2_hierarchy",
+        sql: r"
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    event_id UNINDEXED,
+    seq UNINDEXED,
+    scope_key UNINDEXED,
+    session_id,
+    kind,
+    payload_text,
+    tokenize='unicode61'
+);
+
+INSERT INTO events_fts (event_id, seq, scope_key, session_id, kind, payload_text)
+SELECT id, rowid, scope_key, COALESCE(session_id, ''), kind, payload_json
+FROM events;
+
+CREATE TABLE IF NOT EXISTS hot_cache (
+    cache_key TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    scope_json TEXT NOT NULL,
+    value TEXT NOT NULL,
+    source_event_seqs_json TEXT NOT NULL DEFAULT '[]',
+    access_count INTEGER NOT NULL DEFAULT 0,
+    invalidated_at TEXT,
+    invalidated_by_seq INTEGER,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (cache_key, scope_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_hot_cache_scope
+    ON hot_cache(scope_key, invalidated_at, access_count DESC);
+
+CREATE TABLE IF NOT EXISTS session_episodes (
+    session_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    scope_json TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    first_seq INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL,
+    event_count INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, scope_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_episodes_scope
+    ON session_episodes(scope_key, last_seq DESC);
+
+CREATE TABLE IF NOT EXISTS event_notes (
+    id TEXT PRIMARY KEY NOT NULL,
+    event_seq INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    scope_json TEXT NOT NULL,
+    note TEXT NOT NULL,
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_event_notes_seq
+    ON event_notes(scope_key, event_seq);
 ",
     },
 ];

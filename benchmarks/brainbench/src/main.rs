@@ -411,6 +411,71 @@ fn main() {
         details: format!("remaining_open_conflicts={remaining_open}"),
     });
 
+    // 12. Bitter-Lesson L0/L1/L2 deferred-compression schema-migration scenario
+    let mig_session = brain_core::SessionId::parse("ses_migration_01").unwrap();
+    store
+        .ingest_event(brain_core::IngestEventRequest {
+            kind: brain_core::EventKind::ToolExecuted,
+            source: AgentIdentity::new("codex"),
+            session_id: Some(mig_session.clone()),
+            scope: scope_a.clone(),
+            idempotency_key: Some("bl-mig-1".into()),
+            timestamp: Some(Utc::now()),
+            payload: serde_json::json!({
+                "table": "items_g2",
+                "active_price_col": "prc_usd",
+                "note": "pre-migration electronics price column"
+            }),
+        })
+        .unwrap();
+    store
+        .hot_cache_set(&scope_a, "items_g2.price_col", "prc_usd", vec![1])
+        .unwrap();
+    store
+        .ingest_event(brain_core::IngestEventRequest {
+            kind: brain_core::EventKind::DecisionRecorded,
+            source: AgentIdentity::new("claude-code"),
+            session_id: Some(mig_session),
+            scope: scope_a.clone(),
+            idempotency_key: Some("bl-mig-2".into()),
+            timestamp: Some(Utc::now()),
+            payload: serde_json::json!({
+                "table": "items_g2",
+                "active_price_col": "prc_v2",
+                "note": "mid-run schema migration switched electronics price to prc_v2"
+            }),
+        })
+        .unwrap();
+    store
+        .hot_cache_invalidate(&scope_a, "items_g2.price_col", Some(2))
+        .unwrap();
+    let ev_hits = store
+        .search_events(&scope_a, "electronics price prc_v2", 10)
+        .unwrap();
+    let sql_out = store
+        .query_events_readonly(
+            &scope_a,
+            "SELECT seq, json_extract(payload_json, '$.active_price_col') FROM events ORDER BY seq DESC LIMIT 1",
+            5,
+        )
+        .unwrap();
+    let recovered_v2 = !ev_hits.is_empty()
+        && sql_out.row_count == 1
+        && sql_out.rows[0][1] == serde_json::json!("prc_v2")
+        && store
+            .hot_cache_list(&scope_a, false, 10)
+            .unwrap()
+            .is_empty();
+    scenarios.push(ScenarioResult {
+        name: "bitter_lesson_l0_l1_l2_schema_migration",
+        passed: recovered_v2,
+        details: format!(
+            "fts_hits={}, latest_col={}, stale_cache_cleared=true",
+            ev_hits.len(),
+            sql_out.rows[0][1]
+        ),
+    });
+
     // 12. Performance benchmarks at 100, 1,000, and 10,000 memories (plus 50,000 with --large)
     let large = std::env::args().any(|a| a == "--large");
     let scales: Vec<usize> = if large {

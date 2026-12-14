@@ -178,6 +178,91 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {}
             }
         }),
+        json!({
+            "name": "brain_log_describe",
+            "description": "Inspect immutable L2 event-log kinds, payload schemas, sequence range, and sample records in the authorized scope.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "brain_log_search",
+            "description": "Run SQLite FTS5 full-text search over the immutable L2 event log, returning ranked high-scent snippets with event seq and session IDs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "default": 20 }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "brain_log_read",
+            "description": "Read a verbatim window of immutable L2 events (from_seq..=to_seq) in the authorized scope.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "from_seq": { "type": "integer", "minimum": 1 },
+                    "to_seq": { "type": "integer", "minimum": 1 },
+                    "session_id": { "type": "string" },
+                    "limit": { "type": "integer", "default": 50 }
+                },
+                "required": ["from_seq", "to_seq"]
+            }
+        }),
+        json!({
+            "name": "brain_log_query",
+            "description": "Run a strictly read-only SQL SELECT/WITH query over an isolated authorized-scope sandbox (tables: events, memories, sessions, hot_cache, event_notes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sql": { "type": "string" },
+                    "limit": { "type": "integer", "default": 100 }
+                },
+                "required": ["sql"]
+            }
+        }),
+        json!({
+            "name": "brain_sessions_list",
+            "description": "List past sessions in the authorized scope with L1 episode summaries and L2 sequence bounds.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "default": 25 }
+                }
+            }
+        }),
+        json!({
+            "name": "brain_cache",
+            "description": "Manage the L0 hot cache (zero-hop materialized views with L2 event-seq provenance and event-driven invalidation).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "set", "invalidate"], "default": "list" },
+                    "key": { "type": "string" },
+                    "value": { "type": "string" },
+                    "source_event_seqs": { "type": "array", "items": { "type": "integer" } },
+                    "invalidated_by_seq": { "type": "integer" },
+                    "include_invalidated": { "type": "boolean", "default": false }
+                }
+            }
+        }),
+        json!({
+            "name": "brain_event_note",
+            "description": "Attach or list L1 annotation notes on immutable L2 event sequences.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["add", "list"], "default": "list" },
+                    "event_seq": { "type": "integer" },
+                    "note": { "type": "string" },
+                    "from_seq": { "type": "integer" },
+                    "to_seq": { "type": "integer" }
+                }
+            }
+        }),
     ]
 }
 

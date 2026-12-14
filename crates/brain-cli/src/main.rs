@@ -306,12 +306,111 @@ enum Commands {
     },
     /// Print supported harness compatibility matrix.
     Integrations,
+    /// Query and inspect the immutable L2 event log and L1 session index (Bitter-Lesson closed-loop retrieval).
+    Log {
+        #[command(subcommand)]
+        action: LogAction,
+    },
+    /// Manage the L0 hot cache (zero-hop materialized views with L2 event provenance).
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
+    },
     /// Run the Model Context Protocol (MCP) server over stdio.
     Mcp {
         #[arg(long)]
         scope: Option<String>,
         #[arg(long, default_value = "mcp-client")]
         harness: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LogAction {
+    /// Inspect event kinds, observed payload fields, sequence range, and sample records.
+    Describe {
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Full-text FTS5 search over the immutable L2 event log returning ranked snippets.
+    Search {
+        query: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Read a verbatim contiguous window of L2 events (from_seq..=to_seq).
+    Read {
+        from_seq: u64,
+        to_seq: u64,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Execute a strictly read-only SQL SELECT/WITH query over an isolated authorized-scope sandbox.
+    Query {
+        sql: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+    /// List past sessions with L1 episode summaries and L2 sequence bounds.
+    Sessions {
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
+    /// Attach an L1 annotation note to a specific immutable L2 event sequence.
+    Note {
+        event_seq: u64,
+        note: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value = "cli")]
+        author: String,
+    },
+    /// List L1 event annotation notes.
+    Notes {
+        #[arg(long)]
+        from_seq: Option<u64>,
+        #[arg(long)]
+        to_seq: Option<u64>,
+        #[arg(long)]
+        scope: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CacheAction {
+    /// List L0 hot cache entries in the authorized scope.
+    List {
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        include_invalidated: bool,
+    },
+    /// Materialize or update an L0 hot cache entry with L2 event-sequence references.
+    Set {
+        key: String,
+        value: String,
+        #[arg(long = "ref-seq")]
+        source_event_seqs: Vec<u64>,
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Invalidate an L0 hot cache entry (optionally citing the contradicting L2 event seq).
+    Invalidate {
+        key: String,
+        #[arg(long)]
+        by_seq: Option<u64>,
+        #[arg(long)]
+        scope: Option<String>,
     },
 }
 
@@ -1010,6 +1109,108 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();
             clap_complete::generate(shell, &mut cmd, "brain", &mut io::stdout());
+        }
+        Commands::Log { action } => {
+            let store = open_store()?;
+            match action {
+                LogAction::Describe { scope } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let desc = store.describe_events(&s)?;
+                    print_json(&desc)?;
+                }
+                LogAction::Search {
+                    query,
+                    scope,
+                    limit,
+                } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let hits = store.search_events(&s, &query, limit)?;
+                    if cli.json {
+                        print_json(&hits)?;
+                    } else if hits.is_empty() {
+                        println!("No matching events found.");
+                    } else {
+                        for h in hits {
+                            println!(
+                                "[seq {} | {} | {}] {}",
+                                h.seq,
+                                h.kind,
+                                h.session_id.as_deref().unwrap_or("unscoped"),
+                                h.snippet
+                            );
+                        }
+                    }
+                }
+                LogAction::Read {
+                    from_seq,
+                    to_seq,
+                    session,
+                    scope,
+                    limit,
+                } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let records =
+                        store.read_event_window(&s, from_seq, to_seq, session.as_deref(), limit)?;
+                    print_json(&records)?;
+                }
+                LogAction::Query { sql, scope, limit } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let res = store.query_events_readonly(&s, &sql, limit)?;
+                    print_json(&res)?;
+                }
+                LogAction::Sessions { scope, limit } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let sessions = store.list_sessions(&s, None, None, limit)?;
+                    print_json(&sessions)?;
+                }
+                LogAction::Note {
+                    event_seq,
+                    note,
+                    scope,
+                    author,
+                } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let created = store.attach_event_note(&s, event_seq, &note, &author)?;
+                    print_json(&created)?;
+                }
+                LogAction::Notes {
+                    from_seq,
+                    to_seq,
+                    scope,
+                } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let notes = store.list_event_notes(&s, from_seq, to_seq, 100)?;
+                    print_json(&notes)?;
+                }
+            }
+        }
+        Commands::Cache { action } => {
+            let store = open_store()?;
+            match action {
+                CacheAction::List {
+                    scope,
+                    include_invalidated,
+                } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let entries = store.hot_cache_list(&s, include_invalidated, 50)?;
+                    print_json(&entries)?;
+                }
+                CacheAction::Set {
+                    key,
+                    value,
+                    source_event_seqs,
+                    scope,
+                } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let entry = store.hot_cache_set(&s, &key, &value, source_event_seqs)?;
+                    print_json(&entry)?;
+                }
+                CacheAction::Invalidate { key, by_seq, scope } => {
+                    let s = resolve_scope(scope.as_deref(), false)?;
+                    let changed = store.hot_cache_invalidate(&s, &key, by_seq)?;
+                    print_json(&json!({ "invalidated": changed, "key": key }))?;
+                }
+            }
         }
         Commands::Export {
             format,

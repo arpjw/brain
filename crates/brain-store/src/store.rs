@@ -1545,6 +1545,22 @@ impl BrainStore {
             )
             .map_err(|e| BrainError::Storage(format!("failed to store event: {e}")))?;
 
+        let event_seq = self.conn.last_insert_rowid();
+        self.conn
+            .execute(
+                "INSERT INTO events_fts (event_id, seq, scope_key, session_id, kind, payload_text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    envelope.id.as_str(),
+                    event_seq,
+                    envelope.scope.canonical_key(),
+                    envelope.session_id.as_ref().map_or("", SessionId::as_str),
+                    envelope.kind.as_str(),
+                    payload_json,
+                ],
+            )
+            .map_err(|e| BrainError::Storage(format!("failed to index event in FTS5: {e}")))?;
+
         // Deterministic extraction for high-signal structured events.
         let mut extracted_memories = Vec::new();
         if let Some(mem_req) = extract_memory_from_event(&envelope) {

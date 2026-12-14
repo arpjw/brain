@@ -210,6 +210,13 @@ impl McpServer {
             "brain_link" => self.tool_link(&args),
             "brain_sweep" => self.tool_sweep(&args),
             "brain_status" => self.tool_status(),
+            "brain_log_describe" => self.tool_log_describe(),
+            "brain_log_search" => self.tool_log_search(&args),
+            "brain_log_read" => self.tool_log_read(&args),
+            "brain_log_query" => self.tool_log_query(&args),
+            "brain_sessions_list" => self.tool_sessions_list(&args),
+            "brain_cache" => self.tool_cache(&args),
+            "brain_event_note" => self.tool_event_note(&args),
             other => Err(BrainError::NotFound(format!("unknown tool '{other}'"))),
         };
 
@@ -679,6 +686,150 @@ impl McpServer {
             .store
             .status_summary(Some(&self.config.authorized_scope))?;
         serde_json::to_value(summary).map_err(|e| BrainError::Serialization(e.to_string()))
+    }
+
+    fn tool_log_describe(&self) -> Result<Value> {
+        let desc = self.store.describe_events(&self.config.authorized_scope)?;
+        serde_json::to_value(desc).map_err(|e| BrainError::Serialization(e.to_string()))
+    }
+
+    fn tool_log_search(&self, args: &Value) -> Result<Value> {
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrainError::Validation("missing 'query'".into()))?;
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+        let hits = self
+            .store
+            .search_events(&self.config.authorized_scope, query, limit)?;
+        serde_json::to_value(hits).map_err(|e| BrainError::Serialization(e.to_string()))
+    }
+
+    fn tool_log_read(&self, args: &Value) -> Result<Value> {
+        let from_seq = args
+            .get("from_seq")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| BrainError::Validation("missing 'from_seq'".into()))?;
+        let to_seq = args
+            .get("to_seq")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| BrainError::Validation("missing 'to_seq'".into()))?;
+        let session_id = args.get("session_id").and_then(Value::as_str);
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+        let records = self.store.read_event_window(
+            &self.config.authorized_scope,
+            from_seq,
+            to_seq,
+            session_id,
+            limit,
+        )?;
+        serde_json::to_value(records).map_err(|e| BrainError::Serialization(e.to_string()))
+    }
+
+    fn tool_log_query(&self, args: &Value) -> Result<Value> {
+        let sql = args
+            .get("sql")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrainError::Validation("missing 'sql'".into()))?;
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+        let result = self
+            .store
+            .query_events_readonly(&self.config.authorized_scope, sql, limit)?;
+        serde_json::to_value(result).map_err(|e| BrainError::Serialization(e.to_string()))
+    }
+
+    fn tool_sessions_list(&self, args: &Value) -> Result<Value> {
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
+        let sessions =
+            self.store
+                .list_sessions(&self.config.authorized_scope, None, None, limit)?;
+        serde_json::to_value(sessions).map_err(|e| BrainError::Serialization(e.to_string()))
+    }
+
+    fn tool_cache(&self, args: &Value) -> Result<Value> {
+        let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+        match action {
+            "list" => {
+                let include_inv = args
+                    .get("include_invalidated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let entries =
+                    self.store
+                        .hot_cache_list(&self.config.authorized_scope, include_inv, 50)?;
+                serde_json::to_value(entries).map_err(|e| BrainError::Serialization(e.to_string()))
+            }
+            "set" => {
+                let key = args
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrainError::Validation("missing 'key'".into()))?;
+                let value = args
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrainError::Validation("missing 'value'".into()))?;
+                let seqs: Vec<u64> = args
+                    .get("source_event_seqs")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_u64).collect())
+                    .unwrap_or_default();
+                let entry =
+                    self.store
+                        .hot_cache_set(&self.config.authorized_scope, key, value, seqs)?;
+                serde_json::to_value(entry).map_err(|e| BrainError::Serialization(e.to_string()))
+            }
+            "invalidate" => {
+                let key = args
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrainError::Validation("missing 'key'".into()))?;
+                let by_seq = args.get("invalidated_by_seq").and_then(Value::as_u64);
+                let changed =
+                    self.store
+                        .hot_cache_invalidate(&self.config.authorized_scope, key, by_seq)?;
+                Ok(json!({ "invalidated": changed, "key": key }))
+            }
+            other => Err(BrainError::Validation(format!(
+                "unsupported cache action '{other}'"
+            ))),
+        }
+    }
+
+    fn tool_event_note(&self, args: &Value) -> Result<Value> {
+        let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+        match action {
+            "add" => {
+                let event_seq = args
+                    .get("event_seq")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| BrainError::Validation("missing 'event_seq'".into()))?;
+                let note = args
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrainError::Validation("missing 'note'".into()))?;
+                let created = self.store.attach_event_note(
+                    &self.config.authorized_scope,
+                    event_seq,
+                    note,
+                    &self.config.default_harness,
+                )?;
+                serde_json::to_value(created).map_err(|e| BrainError::Serialization(e.to_string()))
+            }
+            "list" => {
+                let from_seq = args.get("from_seq").and_then(Value::as_u64);
+                let to_seq = args.get("to_seq").and_then(Value::as_u64);
+                let notes = self.store.list_event_notes(
+                    &self.config.authorized_scope,
+                    from_seq,
+                    to_seq,
+                    100,
+                )?;
+                serde_json::to_value(notes).map_err(|e| BrainError::Serialization(e.to_string()))
+            }
+            other => Err(BrainError::Validation(format!(
+                "unsupported event_note action '{other}'"
+            ))),
+        }
     }
 }
 
