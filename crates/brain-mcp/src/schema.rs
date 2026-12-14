@@ -136,11 +136,37 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "brain_conflicts",
-            "description": "List open or historical memory contradictions in the authorized scope.",
+            "description": "List, resolve, or dismiss memory contradictions in the authorized scope.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "action": { "type": "string", "enum": ["list", "resolve", "dismiss"], "default": "list" },
+                    "conflict_id": { "type": "string" },
                     "open_only": { "type": "boolean", "default": true }
+                }
+            }
+        }),
+        json!({
+            "name": "brain_link",
+            "description": "Create or list directed links between memories (e.g. 'implies', 'depends_on', 'blocks').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list"], "default": "create" },
+                    "from_id": { "type": "string" },
+                    "to_id": { "type": "string" },
+                    "relation": { "type": "string" },
+                    "memory_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "brain_sweep",
+            "description": "Expire memories past valid_until or past the Working memory TTL.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "working_ttl_hours": { "type": "integer", "default": 168 }
                 }
             }
         }),

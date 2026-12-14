@@ -1,0 +1,23 @@
+[package]
+name = "brain-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional local Unix-socket IPC daemon (braind) with shared SQLite store and background TTL sweeps."
+
+[lints]
+workspace = true
+
+[dependencies]
+brain-core.workspace = true
+brain-embeddings.workspace = true
+brain-retrieval.workspace = true
+brain-store.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

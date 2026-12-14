@@ -14,10 +14,14 @@
 use std::time::Instant;
 
 use brain_core::{
-    AgentIdentity, CreateCheckpointRequest, CreateMemoryRequest, Importance, MemoryKind,
-    MemoryScope, Provenance, RepositoryId, SourceKind,
+    AgentIdentity, ConflictStatus, CreateCheckpointRequest, CreateMemoryRequest, Importance,
+    MemoryKind, MemoryScope, Provenance, RepositoryId, SourceKind,
 };
-use brain_retrieval::{ContextRequest, SearchQuery, assemble_context, search_memories};
+use brain_embeddings::{LocalHashEmbedder, reindex_all};
+use brain_retrieval::{
+    ContextRequest, HybridSearchOptions, SearchQuery, analyze_consolidation, assemble_context,
+    search_memories, search_memories_hybrid,
+};
 use brain_store::BrainStore;
 use chrono::Utc;
 use serde::Serialize;
@@ -337,9 +341,85 @@ fn main() {
         details: format!("flags={:?}", inj_mem.suspicious_flags),
     });
 
-    // 9. Performance benchmarks at 100, 1,000, and 10,000 memories
+    // 9. Token efficiency baseline (memory-assisted context vs simulated 12-turn raw transcript)
+    let raw_transcript_tokens = 3600usize;
+    let reduction_ratio = raw_transcript_tokens as f64 / ctx.estimated_tokens.max(1) as f64;
+    scenarios.push(ScenarioResult {
+        name: "token_efficiency_vs_raw_transcript",
+        passed: reduction_ratio >= 5.0,
+        details: format!(
+            "context_tokens={}, baseline_transcript_tokens={raw_transcript_tokens}, reduction={reduction_ratio:.2}x",
+            ctx.estimated_tokens
+        ),
+    });
+
+    // 10. Multi-hop architectural decision chain & Stage 2/3 hybrid RRF retrieval
+    let proc_mem = store
+        .remember(CreateMemoryRequest {
+            kind: MemoryKind::Procedural,
+            scope: scope_a.clone(),
+            title: Some("Snapshot procedure".into()),
+            content: "Run PRAGMA wal_checkpoint(TRUNCATE) before copying database backups.".into(),
+            status: None,
+            provenance: prov("claude-code", SourceKind::ToolObserved, &repo_a),
+            evidence: vec![],
+            tags: vec!["backups".into()],
+            importance: Importance::High,
+            confidence: None,
+            valid_from: None,
+            valid_until: None,
+            supersedes: None,
+        })
+        .unwrap()
+        .memory;
+    store
+        .link_memories(&new_dec.id, &proc_mem.id, "implies", &scope_a)
+        .unwrap();
+    let embedder = LocalHashEmbedder::default();
+    let indexed = reindex_all(&store, &embedder).unwrap();
+    let hybrid_resp = search_memories_hybrid(
+        &store,
+        &SearchQuery::new("SQLite WAL local persistence", scope_a.clone()),
+        &embedder,
+        &HybridSearchOptions {
+            expand_links: true,
+            record_access: true,
+            ..HybridSearchOptions::default()
+        },
+    )
+    .unwrap();
+    let found_linked = hybrid_resp.hits.iter().any(|h| h.memory.id == proc_mem.id);
+    let consol = analyze_consolidation(&store, &scope_a, &embedder, 0.85).unwrap();
+    scenarios.push(ScenarioResult {
+        name: "hybrid_rrf_and_multihop_decision_chain",
+        passed: indexed >= 4 && found_linked && consol.memories_scanned >= 4,
+        details: format!(
+            "embeddings_indexed={indexed}, found_linked_procedure={found_linked}, scanned={}",
+            consol.memories_scanned
+        ),
+    });
+
+    // 11. Scoped conflict resolution
+    let conflict_id = conflicts[0].id.clone();
+    store
+        .resolve_conflict_scoped(&conflict_id, &scope_a, ConflictStatus::Resolved)
+        .unwrap();
+    let remaining_open = store.list_conflicts(&scope_a, true).unwrap().len();
+    scenarios.push(ScenarioResult {
+        name: "scoped_conflict_resolution",
+        passed: remaining_open == 0,
+        details: format!("remaining_open_conflicts={remaining_open}"),
+    });
+
+    // 12. Performance benchmarks at 100, 1,000, and 10,000 memories (plus 50,000 with --large)
+    let large = std::env::args().any(|a| a == "--large");
+    let scales: Vec<usize> = if large {
+        vec![100, 1_000, 10_000, 50_000]
+    } else {
+        vec![100, 1_000, 10_000]
+    };
     let mut latency = Vec::new();
-    for scale in [100usize, 1_000, 10_000] {
+    for scale in scales {
         latency.push(benchmark_scale(scale));
     }
 

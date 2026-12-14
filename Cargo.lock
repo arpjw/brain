@@ -139,11 +139,14 @@ name = "brain-cli"
 version = "0.1.0"
 dependencies = [
  "brain-core",
+ "brain-daemon",
+ "brain-embeddings",
  "brain-mcp",
  "brain-retrieval",
  "brain-store",
  "chrono",
  "clap",
+ "clap_complete",
  "serde",
  "serde_json",
  "tempfile",
@@ -169,10 +172,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-daemon"
+version = "0.1.0"
+dependencies = [
+ "brain-core",
+ "brain-embeddings",
+ "brain-retrieval",
+ "brain-store",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "brain-embeddings"
+version = "0.1.0"
+dependencies = [
+ "brain-core",
+ "brain-store",
+ "sha2",
+]
+
+[[package]]
 name = "brain-mcp"
 version = "0.1.0"
 dependencies = [
  "brain-core",
+ "brain-embeddings",
  "brain-retrieval",
  "brain-store",
  "chrono",
@@ -186,11 +213,24 @@ name = "brain-retrieval"
 version = "0.1.0"
 dependencies = [
  "brain-core",
+ "brain-embeddings",
  "brain-store",
  "chrono",
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "brain-sdk"
+version = "0.1.0"
+dependencies = [
+ "brain-core",
+ "brain-embeddings",
+ "brain-retrieval",
+ "brain-store",
+ "chrono",
  "tempfile",
 ]
 
@@ -212,6 +252,7 @@ name = "brainbench"
 version = "0.1.0"
 dependencies = [
  "brain-core",
+ "brain-embeddings",
  "brain-retrieval",
  "brain-store",
  "chrono",
@@ -299,6 +340,15 @@ dependencies = [
  "anstyle",
  "clap_lex",
  "strsim",
+]
+
+[[package]]
+name = "clap_complete"
+version = "4.6.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a35200383f20018d41c14d1ab19c1727c697f544492143f7d93aa39f0187848"
+dependencies = [
+ "clap",
 ]
 
 [[package]]

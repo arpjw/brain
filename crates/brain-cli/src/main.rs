@@ -10,11 +10,17 @@ use brain_core::{
     IngestEventRequest, MemoryId, MemoryKind, MemoryScope, MemoryStatus, ProjectIdentity,
     Provenance, Result, ReviseMemoryRequest, SourceKind,
 };
+use brain_daemon::{DaemonClient, DaemonConfig, run_foreground};
+use brain_embeddings::{Embedder, LocalHashEmbedder, index_memory, reindex_all};
 use brain_mcp::{McpServer, McpServerConfig};
-use brain_retrieval::{ContextRequest, SearchQuery, assemble_context, search_memories};
+use brain_retrieval::{
+    ContextRequest, HybridSearchOptions, SearchQuery, analyze_consolidation, assemble_context,
+    search_memories, search_memories_hybrid,
+};
 use brain_store::{BrainStore, ExportFormat, export_memories, import_memories};
 use chrono::Utc;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use serde_json::{Value, json};
 
 use crate::integrations::{
@@ -63,8 +69,13 @@ enum Commands {
         #[arg(long)]
         all: bool,
     },
-    /// Run SQLite integrity, WAL, and FTS5 consistency diagnostics.
-    Doctor,
+    /// Run SQLite integrity, WAL, and FTS5 consistency diagnostics (pass --repair to rebuild FTS5).
+    Doctor {
+        #[arg(long)]
+        repair: bool,
+    },
+    /// Show the effective brain configuration.
+    Config,
     /// Persist a new structured memory.
     Remember {
         /// Memory content.
@@ -98,6 +109,12 @@ enum Commands {
         tags: Vec<String>,
         #[arg(long)]
         include_historical: bool,
+        #[arg(long)]
+        hybrid: bool,
+        #[arg(long)]
+        expand_links: bool,
+        #[arg(long = "file")]
+        files: Vec<String>,
         #[arg(long, default_value_t = 10)]
         limit: usize,
         #[arg(long, default_value_t = 0)]
@@ -198,8 +215,10 @@ enum Commands {
         description: Option<String>,
         #[arg(long)]
         resolve: Option<String>,
+        #[arg(long)]
+        dismiss: Option<String>,
     },
-    /// Forget a memory (logical retraction by default; --purge removes row from SQLite).
+    /// Forget a memory (logical retraction by default; --purge --force removes row from SQLite).
     Forget {
         memory_id: String,
         #[arg(long)]
@@ -207,8 +226,40 @@ enum Commands {
         #[arg(long)]
         purge: bool,
         #[arg(long)]
+        force: bool,
+        #[arg(long)]
         reason: Option<String>,
     },
+    /// Expire memories past valid_until or past the Working memory TTL.
+    Sweep {
+        #[arg(long, default_value_t = 168)]
+        working_ttl_hours: u64,
+    },
+    /// Create a directed link between two memories (e.g. 'implies', 'depends_on').
+    Link {
+        from_id: String,
+        to_id: String,
+        #[arg(long, default_value = "related_to")]
+        relation: String,
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Recompute local offline embeddings for all current memories.
+    ReindexEmbeddings,
+    /// Analyze current scope for semantic near-duplicates and contradiction candidates.
+    Consolidate {
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = 0.80)]
+        threshold: f32,
+    },
+    /// Manage the optional local Unix-socket IPC daemon (braind).
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
+    /// Generate shell completions for bash, zsh, fish, or powershell.
+    Completions { shell: Shell },
     /// Export memories in JSON, JSONL, or Markdown format.
     Export {
         #[arg(long, default_value = "jsonl")]
@@ -262,6 +313,18 @@ enum Commands {
         #[arg(long, default_value = "mcp-client")]
         harness: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum DaemonAction {
+    /// Start the local IPC daemon in the foreground.
+    Start,
+    /// Ping a running local daemon.
+    Ping,
+    /// Query status from a running local daemon.
+    Status,
+    /// Request graceful shutdown of a running local daemon.
+    Stop,
 }
 
 fn main() -> ExitCode {
@@ -364,8 +427,14 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
         }
-        Commands::Doctor => {
-            let store = open_store()?;
+        Commands::Doctor { repair } => {
+            let mut store = open_store()?;
+            if repair {
+                let reindexed = store.repair_fts()?;
+                if !cli.json && !cli.quiet {
+                    println!("Rebuilt FTS5 index ({reindexed} current memories indexed).");
+                }
+            }
             let report = store.doctor()?;
             if cli.json {
                 print_json(&report)?;
@@ -385,6 +454,17 @@ fn run(cli: Cli) -> Result<()> {
             }
             if !report.ok {
                 return Err(BrainError::Storage("brain doctor reported issues".into()));
+            }
+        }
+        Commands::Config => {
+            if cli.json {
+                print_json(&cfg)?;
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&cfg)
+                        .map_err(|e| BrainError::Serialization(e.to_string()))?
+                );
             }
         }
         Commands::Remember {
@@ -431,6 +511,7 @@ fn run(cli: Cli) -> Result<()> {
                 valid_until: None,
                 supersedes: parsed_sup,
             })?;
+            let _ = index_memory(&store, &LocalHashEmbedder::default(), &outcome.memory);
 
             if cli.json {
                 print_json(&outcome)?;
@@ -461,6 +542,9 @@ fn run(cli: Cli) -> Result<()> {
             kinds,
             tags,
             include_historical,
+            hybrid,
+            expand_links,
+            files,
             limit,
             offset,
         } => {
@@ -471,21 +555,34 @@ fn run(cli: Cli) -> Result<()> {
                 .map(|k| k.parse::<MemoryKind>())
                 .collect::<Result<Vec<_>>>()?;
 
-            let resp = search_memories(
-                &store,
-                &SearchQuery {
-                    query,
-                    authorized_scope: parsed_scope,
-                    kinds: parsed_kinds,
-                    statuses: Vec::new(),
-                    tags,
-                    include_historical,
-                    since: None,
-                    until: None,
-                    limit,
-                    offset,
-                },
-            )?;
+            let sq = SearchQuery {
+                query,
+                authorized_scope: parsed_scope,
+                kinds: parsed_kinds,
+                statuses: Vec::new(),
+                tags,
+                include_historical,
+                since: None,
+                until: None,
+                limit,
+                offset,
+            };
+            let resp = if hybrid || expand_links || !files.is_empty() {
+                let embedder = LocalHashEmbedder::default();
+                search_memories_hybrid(
+                    &store,
+                    &sq,
+                    &embedder,
+                    &HybridSearchOptions {
+                        relevant_files: files,
+                        expand_links,
+                        record_access: true,
+                        ..HybridSearchOptions::default()
+                    },
+                )?
+            } else {
+                search_memories(&store, &sq)?
+            };
 
             if cli.json {
                 print_json(&resp)?;
@@ -731,6 +828,7 @@ fn run(cli: Cli) -> Result<()> {
             record_b,
             description,
             resolve,
+            dismiss,
         } => {
             let mut store = open_store()?;
             let parsed_scope = resolve_scope(scope.as_deref(), false)?;
@@ -746,11 +844,26 @@ fn run(cli: Cli) -> Result<()> {
                     println!("Recorded conflict {}", conflict.id);
                 }
             } else if let Some(cid) = resolve {
-                store.resolve_conflict(&ConflictId::parse(cid)?, ConflictStatus::Resolved)?;
+                store.resolve_conflict_scoped(
+                    &ConflictId::parse(cid)?,
+                    &parsed_scope,
+                    ConflictStatus::Resolved,
+                )?;
                 if cli.json {
                     print_json(&json!({ "resolved": true }))?;
                 } else if !cli.quiet {
                     println!("Resolved conflict.");
+                }
+            } else if let Some(cid) = dismiss {
+                store.resolve_conflict_scoped(
+                    &ConflictId::parse(cid)?,
+                    &parsed_scope,
+                    ConflictStatus::Dismissed,
+                )?;
+                if cli.json {
+                    print_json(&json!({ "dismissed": true }))?;
+                } else if !cli.quiet {
+                    println!("Dismissed conflict.");
                 }
             } else {
                 let items = store.list_conflicts(&parsed_scope, !all)?;
@@ -772,8 +885,14 @@ fn run(cli: Cli) -> Result<()> {
             memory_id,
             scope,
             purge,
+            force,
             reason,
         } => {
+            if purge && !force {
+                return Err(BrainError::Validation(
+                    "physical --purge requires explicit --force confirmation".into(),
+                ));
+            }
             let mut store = open_store()?;
             let parsed_scope = resolve_scope(scope.as_deref(), false)?;
             let id = MemoryId::parse(memory_id)?;
@@ -784,6 +903,113 @@ fn run(cli: Cli) -> Result<()> {
                 let action = if purge { "Purged" } else { "Retracted" };
                 println!("{action} memory {id}");
             }
+        }
+        Commands::Sweep { working_ttl_hours } => {
+            let mut store = open_store()?;
+            let report = store.sweep_expired(working_ttl_hours)?;
+            if cli.json {
+                print_json(&report)?;
+            } else if !cli.quiet {
+                println!(
+                    "Expired {} memories ({} valid_until, {} working TTL)",
+                    report.total_expired, report.expired_valid_until, report.expired_working_ttl
+                );
+            }
+        }
+        Commands::Link {
+            from_id,
+            to_id,
+            relation,
+            scope,
+        } => {
+            let store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            let link = store.link_memories(
+                &MemoryId::parse(from_id)?,
+                &MemoryId::parse(to_id)?,
+                &relation,
+                &parsed_scope,
+            )?;
+            if cli.json {
+                print_json(&link)?;
+            } else if !cli.quiet {
+                println!(
+                    "Linked {} -[{}]-> {}",
+                    link.from_id, link.relation, link.to_id
+                );
+            }
+        }
+        Commands::ReindexEmbeddings => {
+            let store = open_store()?;
+            let embedder = LocalHashEmbedder::default();
+            let count = reindex_all(&store, &embedder)?;
+            if cli.json {
+                print_json(&json!({ "reindexed": count, "model": embedder.model_id() }))?;
+            } else if !cli.quiet {
+                println!(
+                    "Indexed local embeddings ({}) for {count} memories.",
+                    embedder.model_id()
+                );
+            }
+        }
+        Commands::Consolidate { scope, threshold } => {
+            let store = open_store()?;
+            let parsed_scope = resolve_scope(scope.as_deref(), false)?;
+            let embedder = LocalHashEmbedder::default();
+            let report = analyze_consolidation(&store, &parsed_scope, &embedder, threshold)?;
+            if cli.json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "Scanned {} memories: {} near-duplicate pair(s), {} contradiction candidate(s)",
+                    report.memories_scanned,
+                    report.near_duplicates.len(),
+                    report.contradiction_candidates.len()
+                );
+            }
+        }
+        Commands::Daemon { action } => {
+            let dcfg = DaemonConfig::default_for_data_dir(&cfg.resolved_data_dir());
+            let client = DaemonClient::new(&dcfg.socket_path);
+            match action {
+                DaemonAction::Start => {
+                    if !cli.quiet {
+                        eprintln!(
+                            "Starting braind on {} (db={})",
+                            dcfg.socket_path.display(),
+                            dcfg.db_path.display()
+                        );
+                    }
+                    run_foreground(dcfg)?;
+                }
+                DaemonAction::Ping => {
+                    let res = client.ping()?;
+                    if cli.json {
+                        print_json(&res)?;
+                    } else {
+                        println!(
+                            "braind is running ({})",
+                            res["version"].as_str().unwrap_or("ok")
+                        );
+                    }
+                }
+                DaemonAction::Status => {
+                    let res = client.status()?;
+                    print_json(&res)?;
+                }
+                DaemonAction::Stop => {
+                    let res = client.shutdown()?;
+                    if cli.json {
+                        print_json(&res)?;
+                    } else if !cli.quiet {
+                        println!("Requested braind shutdown.");
+                    }
+                }
+            }
+        }
+        Commands::Completions { shell } => {
+            let mut cmd = Cli::command();
+            clap_complete::generate(shell, &mut cmd, "brain", &mut io::stdout());
         }
         Commands::Export {
             format,

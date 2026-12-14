@@ -1,11 +1,15 @@
 use std::io::{BufRead, Write};
 
 use brain_core::{
-    AgentIdentity, BrainError, CheckpointId, CreateCheckpointRequest, CreateHandoffRequest,
-    CreateMemoryRequest, Importance, MemoryId, MemoryKind, MemoryScope, MemoryStatus,
-    ProjectIdentity, Provenance, Result, ReviseMemoryRequest, SourceKind,
+    AgentIdentity, BrainError, CheckpointId, ConflictId, ConflictStatus, CreateCheckpointRequest,
+    CreateHandoffRequest, CreateMemoryRequest, Importance, MemoryId, MemoryKind, MemoryScope,
+    MemoryStatus, ProjectIdentity, Provenance, Result, ReviseMemoryRequest, SourceKind,
 };
-use brain_retrieval::{ContextRequest, SearchQuery, assemble_context, search_memories};
+use brain_embeddings::LocalHashEmbedder;
+use brain_retrieval::{
+    ContextRequest, HybridSearchOptions, SearchQuery, assemble_context, search_memories,
+    search_memories_hybrid,
+};
 use brain_store::BrainStore;
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -203,6 +207,8 @@ impl McpServer {
             "brain_forget" => self.tool_forget(&args),
             "brain_history" => self.tool_history(&args),
             "brain_conflicts" => self.tool_conflicts(&args),
+            "brain_link" => self.tool_link(&args),
+            "brain_sweep" => self.tool_sweep(&args),
             "brain_status" => self.tool_status(),
             other => Err(BrainError::NotFound(format!("unknown tool '{other}'"))),
         };
@@ -344,21 +350,41 @@ impl McpServer {
             .and_then(Value::as_u64)
             .map_or(0, |v| v as usize);
 
-        let resp = search_memories(
-            &self.store,
-            &SearchQuery {
-                query,
-                authorized_scope: scope,
-                kinds,
-                statuses: Vec::new(),
-                tags,
-                include_historical,
-                since: None,
-                until: None,
-                limit,
-                offset,
-            },
-        )?;
+        let hybrid = args.get("hybrid").and_then(Value::as_bool).unwrap_or(false);
+        let expand_links = args
+            .get("expand_links")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let relevant_files = string_array(args.get("relevant_files"))?;
+
+        let sq = SearchQuery {
+            query,
+            authorized_scope: scope,
+            kinds,
+            statuses: Vec::new(),
+            tags,
+            include_historical,
+            since: None,
+            until: None,
+            limit,
+            offset,
+        };
+        let resp = if hybrid || expand_links || !relevant_files.is_empty() {
+            let embedder = LocalHashEmbedder::default();
+            search_memories_hybrid(
+                &self.store,
+                &sq,
+                &embedder,
+                &HybridSearchOptions {
+                    relevant_files,
+                    expand_links,
+                    record_access: true,
+                    ..HybridSearchOptions::default()
+                },
+            )?
+        } else {
+            search_memories(&self.store, &sq)?
+        };
         serde_json::to_value(resp).map_err(|e| BrainError::Serialization(e.to_string()))
     }
 
@@ -558,14 +584,94 @@ impl McpServer {
     }
 
     fn tool_conflicts(&self, args: &Value) -> Result<Value> {
-        let open_only = args
-            .get("open_only")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let conflicts = self
-            .store
-            .list_conflicts(&self.config.authorized_scope, open_only)?;
-        serde_json::to_value(conflicts).map_err(|e| BrainError::Serialization(e.to_string()))
+        let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+        match action {
+            "list" => {
+                let open_only = args
+                    .get("open_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let conflicts = self
+                    .store
+                    .list_conflicts(&self.config.authorized_scope, open_only)?;
+                serde_json::to_value(conflicts)
+                    .map_err(|e| BrainError::Serialization(e.to_string()))
+            }
+            "resolve" | "dismiss" => {
+                let id = ConflictId::parse(
+                    args.get("conflict_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| BrainError::Validation("missing 'conflict_id'".into()))?,
+                )?;
+                let status = if action == "resolve" {
+                    ConflictStatus::Resolved
+                } else {
+                    ConflictStatus::Dismissed
+                };
+                self.store
+                    .resolve_conflict_scoped(&id, &self.config.authorized_scope, status)?;
+                Ok(json!({ "conflict_id": id, "status": status.as_str() }))
+            }
+            other => Err(BrainError::Validation(format!(
+                "unsupported conflicts action '{other}'"
+            ))),
+        }
+    }
+
+    fn tool_link(&self, args: &Value) -> Result<Value> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("create");
+        match action {
+            "create" => {
+                let from_id = MemoryId::parse(
+                    args.get("from_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| BrainError::Validation("missing 'from_id'".into()))?,
+                )?;
+                let to_id = MemoryId::parse(
+                    args.get("to_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| BrainError::Validation("missing 'to_id'".into()))?,
+                )?;
+                let relation = args
+                    .get("relation")
+                    .and_then(Value::as_str)
+                    .unwrap_or("related_to");
+                let link = self.store.link_memories(
+                    &from_id,
+                    &to_id,
+                    relation,
+                    &self.config.authorized_scope,
+                )?;
+                serde_json::to_value(link).map_err(|e| BrainError::Serialization(e.to_string()))
+            }
+            "list" => {
+                let id = MemoryId::parse(
+                    args.get("memory_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| BrainError::Validation("missing 'memory_id'".into()))?,
+                )?;
+                let _ = self
+                    .store
+                    .get_memory_scoped(&id, &self.config.authorized_scope)?;
+                let links = self.store.list_links(&id)?;
+                serde_json::to_value(links).map_err(|e| BrainError::Serialization(e.to_string()))
+            }
+            other => Err(BrainError::Validation(format!(
+                "unsupported link action '{other}'"
+            ))),
+        }
+    }
+
+    fn tool_sweep(&mut self, args: &Value) -> Result<Value> {
+        let ttl = args
+            .get("working_ttl_hours")
+            .and_then(Value::as_u64)
+            .unwrap_or(168);
+        let report = self.store.sweep_expired(ttl)?;
+        serde_json::to_value(report).map_err(|e| BrainError::Serialization(e.to_string()))
     }
 
     fn tool_status(&self) -> Result<Value> {

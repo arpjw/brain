@@ -1,7 +1,7 @@
 use brain_core::{BrainError, Result};
 use rusqlite::Connection;
 
-pub const LATEST_MIGRATION_VERSION: u32 = 1;
+pub const LATEST_MIGRATION_VERSION: u32 = 2;
 
 struct Migration {
     version: u32,
@@ -9,10 +9,11 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial_schema",
-    sql: r"
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial_schema",
+        sql: r"
 CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY NOT NULL,
     schema_version INTEGER NOT NULL,
@@ -143,7 +144,39 @@ CREATE TABLE IF NOT EXISTS projects (
     last_seen_at TEXT NOT NULL
 );
 ",
-}];
+    },
+    Migration {
+        version: 2,
+        name: "embeddings_links_and_access",
+        sql: r"
+ALTER TABLE memories ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE memories ADD COLUMN last_accessed_at TEXT;
+
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    memory_id TEXT PRIMARY KEY NOT NULL,
+    model TEXT NOT NULL,
+    dimensions INTEGER NOT NULL,
+    vector_blob BLOB NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (memory_id) REFERENCES memories(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model ON memory_embeddings(model);
+
+CREATE TABLE IF NOT EXISTS memory_links (
+    from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (from_id, to_id, relation),
+    FOREIGN KEY (from_id) REFERENCES memories(id) ON DELETE CASCADE,
+    FOREIGN KEY (to_id) REFERENCES memories(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_links_to ON memory_links(to_id);
+",
+    },
+];
 
 /// Apply all pending forward-only migrations transactionally.
 ///
@@ -186,6 +219,21 @@ pub fn run_migrations(conn: &mut Connection) -> Result<u32> {
                     migration.version
                 ))
             })?;
+        let already_applied: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = ?1",
+                rusqlite::params![migration.version],
+                |r| r.get(0),
+            )
+            .map_err(|e| {
+                BrainError::Migration(format!(
+                    "failed to check migration {} state: {e}",
+                    migration.version
+                ))
+            })?;
+        if already_applied > 0 {
+            continue;
+        }
         tx.execute_batch(migration.sql).map_err(|e| {
             BrainError::Migration(format!(
                 "migration {} ({}) failed; database left intact: {e}",

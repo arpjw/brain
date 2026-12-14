@@ -49,12 +49,28 @@ pub fn compatibility_matrix() -> Vec<IntegrationInfo> {
             notes: "Stdio local MCP entry under `mcp.brain` generated; live OpenCode testing pending.",
         },
         IntegrationInfo {
-            harness: "t3code",
-            mcp_status: "planned",
+            harness: "grok-build",
+            mcp_status: "config_implemented",
             lifecycle_hooks_status: "planned",
-            config_format: "Sidecar / MCP adapter (see docs/integrations/t3code.md)",
-            default_config_path: "n/a",
-            notes: "Architecture proposal documented; no upstream fork or unverified adapter.",
+            config_format: "JSON (standard mcpServers)",
+            default_config_path: ".grok/mcp.json",
+            notes: "Generic stdio MCP config generated (`brain connect grok-build`); live Grok Build testing pending.",
+        },
+        IntegrationInfo {
+            harness: "antigravity",
+            mcp_status: "config_implemented",
+            lifecycle_hooks_status: "planned",
+            config_format: "JSON (standard mcpServers)",
+            default_config_path: ".antigravity/mcp.json",
+            notes: "Generic stdio MCP config generated (`brain connect antigravity`); live Antigravity testing pending.",
+        },
+        IntegrationInfo {
+            harness: "t3code",
+            mcp_status: "sidecar_config",
+            lifecycle_hooks_status: "planned",
+            config_format: "JSON sidecar manifest (see docs/integrations/t3code-adapter.md)",
+            default_config_path: ".t3code/brain-sidecar.json",
+            notes: "Sidecar MCP/CLI adapter config generated; no upstream fork required.",
         },
     ]
 }
@@ -124,13 +140,26 @@ pub fn generate_config_snippet(
             serde_json::to_string_pretty(&combined)
                 .map_err(|e| BrainError::Serialization(e.to_string()))
         }
-        "cursor" => {
+        "cursor" | "grok-build" | "antigravity" => {
             let cfg = json!({
                 "mcpServers": {
                     "brain": {
                         "command": brain_bin,
                         "args": args
                     }
+                }
+            });
+            serde_json::to_string_pretty(&cfg).map_err(|e| BrainError::Serialization(e.to_string()))
+        }
+        "t3code" => {
+            let cfg = json!({
+                "sidecar": "brain",
+                "transport": "mcp-stdio",
+                "command": brain_bin,
+                "args": args,
+                "hooks": {
+                    "on_session_start": format!("{brain_bin} context --json --budget 1500"),
+                    "on_session_end": format!("{brain_bin} ingest --format normalized")
                 }
             });
             serde_json::to_string_pretty(&cfg).map_err(|e| BrainError::Serialization(e.to_string()))
@@ -150,7 +179,7 @@ pub fn generate_config_snippet(
             serde_json::to_string_pretty(&cfg).map_err(|e| BrainError::Serialization(e.to_string()))
         }
         other => Err(BrainError::Validation(format!(
-            "unsupported harness '{other}'; supported: codex, claude-code, cursor, opencode"
+            "unsupported harness '{other}'; supported: codex, claude-code, cursor, opencode, grok-build, antigravity, t3code"
         ))),
     }
 }

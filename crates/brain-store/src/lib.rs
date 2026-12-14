@@ -14,4 +14,7 @@ pub mod store;
 
 pub use export::{ExportBundle, ExportFormat, ImportReport, export_memories, import_memories};
 pub use migrations::LATEST_MIGRATION_VERSION;
-pub use store::{BrainStore, DoctorReport, IngestOutcome, RememberOutcome, StatusSummary};
+pub use store::{
+    BrainStore, DoctorReport, IngestOutcome, MemoryLink, RememberOutcome, StatusSummary,
+    SweepReport,
+};

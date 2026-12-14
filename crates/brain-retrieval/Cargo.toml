@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 brain-core.workspace = true
+brain-embeddings.workspace = true
 brain-store.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true

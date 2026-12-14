@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            bin: brain
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            bin: brain
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            bin: brain.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release --bin brain
+      - name: Package Unix archive
+        if: matrix.archive == 'tar.gz'
+        run: |
+          mkdir -p dist
+          tar -czf dist/brain-${{ matrix.target }}.tar.gz -C target/release ${{ matrix.bin }}
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path target/release/${{ matrix.bin }} -DestinationPath dist/brain-${{ matrix.target }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brain-${{ matrix.target }}
+          path: dist/*

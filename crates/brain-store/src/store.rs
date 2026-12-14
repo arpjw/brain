@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -48,6 +48,26 @@ pub struct StatusSummary {
     pub open_conflicts: u64,
     pub events: u64,
     pub database_bytes: Option<u64>,
+}
+
+/// Access statistics keyed by memory ID: `(access_count, last_accessed_at)`.
+pub type AccessStatsMap = HashMap<MemoryId, (u64, Option<DateTime<Utc>>)>;
+
+/// Result of running a retention/expiration sweep.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepReport {
+    pub expired_valid_until: u64,
+    pub expired_working_ttl: u64,
+    pub total_expired: u64,
+}
+
+/// Directed semantic/decision link between two memories.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryLink {
+    pub from_id: MemoryId,
+    pub to_id: MemoryId,
+    pub relation: String,
+    pub created_at: DateTime<Utc>,
 }
 
 /// Diagnostic report for `brain doctor`.
@@ -742,6 +762,404 @@ impl BrainStore {
         Ok(())
     }
 
+    /// Resolve or dismiss a conflict only if it belongs to an authorized scope.
+    pub fn resolve_conflict_scoped(
+        &self,
+        id: &ConflictId,
+        authorized_scope: &MemoryScope,
+        status: ConflictStatus,
+    ) -> Result<()> {
+        let scope_json: String = self
+            .conn
+            .query_row(
+                "SELECT scope_json FROM memory_conflicts WHERE id = ?1",
+                params![id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| BrainError::Storage(e.to_string()))?
+            .ok_or_else(|| BrainError::NotFound(format!("conflict '{id}' not found")))?;
+        let conflict_scope: MemoryScope = serde_json::from_str(&scope_json)
+            .map_err(|e| BrainError::Serialization(e.to_string()))?;
+        if !authorized_scope.can_read(&conflict_scope) {
+            return Err(BrainError::ScopeDenied(format!(
+                "scope '{}' cannot modify conflict in scope '{}'",
+                authorized_scope.canonical_key(),
+                conflict_scope.canonical_key()
+            )));
+        }
+        self.resolve_conflict(id, status)
+    }
+
+    /// Detect existing current memories in the same scope & kind that may contradict `candidate`
+    /// (shared title or high keyword overlap with negation/replacement signals).
+    pub fn detect_contradiction_candidates(&self, candidate: &Memory) -> Result<Vec<MemoryId>> {
+        if !matches!(
+            candidate.kind,
+            MemoryKind::Decision | MemoryKind::Semantic | MemoryKind::Preference
+        ) {
+            return Ok(Vec::new());
+        }
+        let existing = self.list_memories(&candidate.scope, false, 200, 0)?;
+        let cand_tokens = keyword_set(&candidate.content);
+        let mut matches = Vec::new();
+        for other in existing {
+            if other.id == candidate.id || other.kind != candidate.kind {
+                continue;
+            }
+            if candidate.supersedes.as_ref() == Some(&other.id) {
+                continue;
+            }
+            let same_title = match (&candidate.title, &other.title) {
+                (Some(a), Some(b)) => {
+                    a.trim().eq_ignore_ascii_case(b.trim()) && !a.trim().is_empty()
+                }
+                _ => false,
+            };
+            let other_tokens = keyword_set(&other.content);
+            let overlap = cand_tokens.intersection(&other_tokens).count();
+            let min_len = cand_tokens.len().min(other_tokens.len()).max(1);
+            let jaccard_like = overlap as f64 / min_len as f64;
+            let has_negation_delta =
+                has_negation(&candidate.content) != has_negation(&other.content);
+            if same_title || (overlap >= 3 && jaccard_like >= 0.45 && has_negation_delta) {
+                matches.push(other.id);
+            }
+        }
+        Ok(matches)
+    }
+
+    /// Expire memories whose `valid_until` has passed or whose `Working` TTL has elapsed.
+    pub fn sweep_expired(&mut self, working_ttl_hours: u64) -> Result<SweepReport> {
+        let now = Utc::now();
+        let now_s = now.to_rfc3339();
+        let working_cutoff = (now
+            - chrono::Duration::hours(i64::try_from(working_ttl_hours).unwrap_or(168)))
+        .to_rfc3339();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| BrainError::Storage(format!("failed to start sweep tx: {e}")))?;
+
+        let expired_valid_until_ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM memories
+                     WHERE status IN ('proposed','active','verified','disputed')
+                       AND valid_until IS NOT NULL
+                       AND valid_until <= ?1",
+                )
+                .map_err(|e| BrainError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![&now_s], |r| r.get::<_, String>(0))
+                .map_err(|e| BrainError::Storage(e.to_string()))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(row.map_err(|e| BrainError::Storage(e.to_string()))?);
+            }
+            ids
+        };
+
+        let expired_working_ids: Vec<String> = if working_ttl_hours > 0 {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM memories
+                     WHERE status IN ('proposed','active','verified','disputed')
+                       AND kind = 'working'
+                       AND updated_at <= ?1",
+                )
+                .map_err(|e| BrainError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![&working_cutoff], |r| r.get::<_, String>(0))
+                .map_err(|e| BrainError::Storage(e.to_string()))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                let id = row.map_err(|e| BrainError::Storage(e.to_string()))?;
+                if !expired_valid_until_ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids
+        } else {
+            Vec::new()
+        };
+
+        for id in expired_valid_until_ids
+            .iter()
+            .chain(expired_working_ids.iter())
+        {
+            let mem = fetch_memory_tx(&tx, id)?;
+            let next_rev = mem.revision + 1;
+            tx.execute(
+                "UPDATE memories SET status = 'expired', updated_at = ?1, revision = ?2 WHERE id = ?3",
+                params![&now_s, next_rev as i64, id],
+            )
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+            tx.execute("DELETE FROM memories_fts WHERE memory_id = ?1", params![id])
+                .map_err(|e| BrainError::Storage(e.to_string()))?;
+            tx.execute(
+                "INSERT INTO memory_revisions (memory_id, revision, title, content, status, reason, recorded_at)
+                 VALUES (?1, ?2, ?3, ?4, 'expired', 'retention sweep', ?5)",
+                params![id, next_rev as i64, mem.title, mem.content, &now_s],
+            )
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        }
+
+        tx.commit()
+            .map_err(|e| BrainError::Storage(format!("failed to commit sweep: {e}")))?;
+
+        let expired_valid_until = expired_valid_until_ids.len() as u64;
+        let expired_working_ttl = expired_working_ids.len() as u64;
+        Ok(SweepReport {
+            expired_valid_until,
+            expired_working_ttl,
+            total_expired: expired_valid_until + expired_working_ttl,
+        })
+    }
+
+    /// Rebuild the FTS5 index from all current memories inside an atomic transaction.
+    pub fn repair_fts(&mut self) -> Result<u64> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| BrainError::Storage(format!("failed to start repair tx: {e}")))?;
+        tx.execute("DELETE FROM memories_fts", [])
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let mut stmt = tx
+            .prepare(&format!(
+                "SELECT {MEMORY_COLUMNS} FROM memories
+                 WHERE status IN ('proposed','active','verified','disputed')"
+            ))
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], row_to_memory)
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let mut memories = Vec::new();
+        for row in rows {
+            memories.push(row.map_err(|e| BrainError::Storage(e.to_string()))??);
+        }
+        drop(stmt);
+
+        let mut indexed = 0u64;
+        for mem in &memories {
+            tx.execute(
+                "INSERT INTO memories_fts (memory_id, scope_key, title, content, tags)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    mem.id.as_str(),
+                    mem.scope.canonical_key(),
+                    mem.title.as_deref().unwrap_or(""),
+                    mem.content,
+                    mem.tags.join(" "),
+                ],
+            )
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+            indexed += 1;
+        }
+        tx.commit()
+            .map_err(|e| BrainError::Storage(format!("failed to commit FTS repair: {e}")))?;
+        Ok(indexed)
+    }
+
+    /// Increment access count and last_accessed_at for retrieved memories.
+    pub fn record_access(&self, memory_ids: &[MemoryId]) -> Result<()> {
+        if memory_ids.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        for id in memory_ids {
+            self.conn
+                .execute(
+                    "UPDATE memories SET access_count = access_count + 1, last_accessed_at = ?1 WHERE id = ?2",
+                    params![&now, id.as_str()],
+                )
+                .map_err(|e| BrainError::Storage(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Fetch `(access_count, last_accessed_at)` for a set of memory IDs.
+    pub fn get_access_stats(&self, memory_ids: &[MemoryId]) -> Result<AccessStatsMap> {
+        let mut out = HashMap::new();
+        if memory_ids.is_empty() {
+            return Ok(out);
+        }
+        let ph = placeholders_for(memory_ids.len());
+        let sql =
+            format!("SELECT id, access_count, last_accessed_at FROM memories WHERE id IN ({ph})");
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params_from_iter(memory_ids.iter().map(MemoryId::as_str)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        for row in rows {
+            let (id_s, cnt, ts_s) = row.map_err(|e| BrainError::Storage(e.to_string()))?;
+            let ts = ts_s.as_deref().map(parse_ts).transpose()?;
+            out.insert(MemoryId::parse(id_s)?, (cnt.max(0) as u64, ts));
+        }
+        Ok(out)
+    }
+
+    /// Store or update a local embedding vector for a memory.
+    pub fn upsert_embedding(
+        &self,
+        memory_id: &MemoryId,
+        model: &str,
+        vector: &[f32],
+    ) -> Result<()> {
+        let mut blob = Vec::with_capacity(vector.len() * 4);
+        for &v in vector {
+            blob.extend_from_slice(&v.to_le_bytes());
+        }
+        self.conn
+            .execute(
+                "INSERT INTO memory_embeddings (memory_id, model, dimensions, vector_blob, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(memory_id) DO UPDATE SET
+                   model = excluded.model,
+                   dimensions = excluded.dimensions,
+                   vector_blob = excluded.vector_blob,
+                   updated_at = excluded.updated_at",
+                params![
+                    memory_id.as_str(),
+                    model,
+                    vector.len() as i64,
+                    blob,
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| BrainError::Storage(format!("failed to upsert embedding: {e}")))?;
+        Ok(())
+    }
+
+    /// List all embeddings for current memories in an authorized scope for a given model.
+    pub fn list_embeddings_scoped(
+        &self,
+        authorized_scope: &MemoryScope,
+        model: &str,
+    ) -> Result<Vec<(MemoryId, Vec<f32>)>> {
+        let keys = authorized_scope.authorized_read_keys();
+        let ph = placeholders_for(keys.len());
+        let sql = format!(
+            "SELECT e.memory_id, e.vector_blob
+             FROM memory_embeddings e
+             JOIN memories m ON m.id = e.memory_id
+             WHERE m.scope_key IN ({ph})
+               AND m.status IN ('proposed','active','verified','disputed')
+               AND e.model = ?{}",
+            keys.len() + 1
+        );
+        let mut bind: Vec<rusqlite::types::Value> =
+            keys.into_iter().map(rusqlite::types::Value::Text).collect();
+        bind.push(rusqlite::types::Value::Text(model.to_string()));
+
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(bind), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id_s, blob) = row.map_err(|e| BrainError::Storage(e.to_string()))?;
+            if blob.len() % 4 != 0 {
+                continue;
+            }
+            let vec: Vec<f32> = blob
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            out.push((MemoryId::parse(id_s)?, vec));
+        }
+        Ok(out)
+    }
+
+    /// Create a directed relation link between two memories within authorized scope.
+    pub fn link_memories(
+        &self,
+        from_id: &MemoryId,
+        to_id: &MemoryId,
+        relation: &str,
+        authorized_scope: &MemoryScope,
+    ) -> Result<MemoryLink> {
+        let relation_clean = relation.trim();
+        if relation_clean.is_empty() || relation_clean.len() > 64 {
+            return Err(BrainError::Validation(
+                "relation must be 1..=64 characters".into(),
+            ));
+        }
+        let _ = self.get_memory_scoped(from_id, authorized_scope)?;
+        let _ = self.get_memory_scoped(to_id, authorized_scope)?;
+        let now = Utc::now();
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO memory_links (from_id, to_id, relation, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    from_id.as_str(),
+                    to_id.as_str(),
+                    relation_clean,
+                    now.to_rfc3339()
+                ],
+            )
+            .map_err(|e| BrainError::Storage(format!("failed to link memories: {e}")))?;
+        Ok(MemoryLink {
+            from_id: from_id.clone(),
+            to_id: to_id.clone(),
+            relation: relation_clean.to_string(),
+            created_at: now,
+        })
+    }
+
+    /// List outgoing and incoming links for a memory.
+    pub fn list_links(&self, memory_id: &MemoryId) -> Result<Vec<MemoryLink>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT from_id, to_id, relation, created_at
+                 FROM memory_links
+                 WHERE from_id = ?1 OR to_id = ?1
+                 ORDER BY created_at DESC",
+            )
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![memory_id.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (f, t, rel, ts) = row.map_err(|e| BrainError::Storage(e.to_string()))?;
+            out.push(MemoryLink {
+                from_id: MemoryId::parse(f)?,
+                to_id: MemoryId::parse(t)?,
+                relation: rel,
+                created_at: parse_ts(&ts)?,
+            });
+        }
+        Ok(out)
+    }
+
     /// Start and persist an agent session.
     pub fn start_session(&self, session: &Session) -> Result<()> {
         validate_scope(&session.scope)?;
@@ -1353,9 +1771,36 @@ fn configure_connection(
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")
         .map_err(|e| BrainError::Storage(format!("failed to configure pragmas: {e}")))?;
     if enable_wal {
-        let _: String = conn
-            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
-            .map_err(|e| BrainError::Storage(format!("failed to enable WAL mode: {e}")))?;
+        let mut last_err = None;
+        for attempt in 0..25 {
+            match conn.query_row::<String, _, _>("PRAGMA journal_mode = WAL", [], |r| r.get(0)) {
+                Ok(_) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => {
+                    let is_busy = matches!(
+                        e.sqlite_error_code(),
+                        Some(
+                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                        )
+                    );
+                    if is_busy && attempt < 24 {
+                        std::thread::sleep(Duration::from_millis(20));
+                        last_err = Some(e);
+                        continue;
+                    }
+                    return Err(BrainError::Storage(format!(
+                        "failed to enable WAL mode: {e}"
+                    )));
+                }
+            }
+        }
+        if let Some(e) = last_err {
+            return Err(BrainError::Storage(format!(
+                "failed to enable WAL mode: {e}"
+            )));
+        }
     }
     Ok(())
 }
@@ -1631,4 +2076,31 @@ fn extract_memory_from_event(event: &EventEnvelope) -> Option<CreateMemoryReques
         }
         _ => None,
     }
+}
+
+fn keyword_set(text: &str) -> std::collections::HashSet<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "for", "with", "that", "this", "from", "into", "over", "use", "using", "not",
+        "never", "avoid", "instead", "should", "must", "default",
+    ];
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .filter(|t| t.len() >= 3 && !STOP.contains(&t.as_str()))
+        .collect()
+}
+
+fn has_negation(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "do not ",
+        "don't ",
+        "never ",
+        "avoid ",
+        "instead of ",
+        "replaced ",
+        "not use ",
+        "deprecated",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
 }

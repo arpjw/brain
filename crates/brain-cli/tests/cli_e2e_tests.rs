@@ -156,4 +156,78 @@ fn cli_full_vertical_slice_and_mcp_subprocess() {
             .unwrap()
             .contains(&mem_id)
     );
+
+    // 8. Physical --purge without --force must fail; with --force succeeds.
+    let bad_purge = Command::new(brain_bin())
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--cwd")
+        .arg(&work_dir)
+        .args(["forget", &mem_id, "--purge"])
+        .output()
+        .unwrap();
+    assert!(!bad_purge.status.success());
+
+    let _ = run(&["forget", &mem_id, "--purge", "--force"]);
+
+    // 9. Config, completions, sweep, doctor --repair
+    let cfg_out = run(&["config", "--json"]);
+    assert!(cfg_out.contains("busy_timeout_ms"));
+    let comp_out = run(&["completions", "bash"]);
+    assert!(comp_out.contains("brain"));
+    let _ = run(&["sweep", "--json"]);
+    let _ = run(&["doctor", "--repair", "--json"]);
+}
+
+#[test]
+fn multiprocess_concurrent_cli_writes_preserve_integrity() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let work_dir = tmp.path().join("proj");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_brain");
+
+    // Launch 8 independent OS processes racing on DB init + writes simultaneously.
+    let mut children = Vec::new();
+    for i in 0..8 {
+        let child = Command::new(bin)
+            .arg("--data-dir")
+            .arg(&data_dir)
+            .arg("--cwd")
+            .arg(&work_dir)
+            .args([
+                "remember",
+                &format!("Multi-process concurrent decision item {i}"),
+                "--kind",
+                "decision",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        children.push(child);
+    }
+
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "concurrent process failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let doc = Command::new(bin)
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--cwd")
+        .arg(&work_dir)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc.status.success());
+    let doc_json: Value = serde_json::from_slice(&doc.stdout).unwrap();
+    assert_eq!(doc_json["ok"], true);
+    assert_eq!(doc_json["current_memories_count"], 8);
+    assert_eq!(doc_json["fts_in_sync"], true);
 }

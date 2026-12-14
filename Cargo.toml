@@ -3,7 +3,10 @@ resolver = "2"
 members = [
     "crates/brain-core",
     "crates/brain-store",
+    "crates/brain-embeddings",
     "crates/brain-retrieval",
+    "crates/brain-daemon",
+    "crates/brain-sdk",
     "crates/brain-mcp",
     "crates/brain-cli",
     "benchmarks/brainbench",
@@ -19,11 +22,14 @@ repository = "https://github.com/arpjw/brain"
 [workspace.dependencies]
 brain-core = { path = "crates/brain-core" }
 brain-store = { path = "crates/brain-store" }
+brain-embeddings = { path = "crates/brain-embeddings" }
 brain-retrieval = { path = "crates/brain-retrieval" }
+brain-daemon = { path = "crates/brain-daemon" }
 brain-mcp = { path = "crates/brain-mcp" }
 
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "env"] }
+clap_complete = "4.5"
 directories = "6.0"
 proptest = "1.12"
 regex = "1.13"

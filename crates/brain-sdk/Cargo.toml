@@ -1,0 +1,21 @@
+[package]
+name = "brain-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ergonomic Rust SDK facade for embedding brain persistent memory in custom agents."
+
+[lints]
+workspace = true
+
+[dependencies]
+brain-core.workspace = true
+brain-embeddings.workspace = true
+brain-retrieval.workspace = true
+brain-store.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
