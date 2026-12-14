@@ -101,18 +101,37 @@ pub fn search_memories_hybrid(
         );
     }
 
-    // Optional Stage 3: 1-hop linked decision expansion for top hits.
+    // Optional Stage 3: deterministic 1-hop linked decision expansion for top hits.
     if opts.expand_links {
-        let seed_ids: Vec<MemoryId> = by_id.keys().take(5).cloned().collect();
+        const MAX_LINK_NEIGHBORS: usize = 20;
+        let mut sorted_seeds: Vec<(&MemoryId, f64)> =
+            by_id.iter().map(|(id, h)| (id, h.score)).collect();
+        sorted_seeds.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| a.0.as_str().cmp(b.0.as_str()))
+        });
+        let seed_ids: Vec<MemoryId> = sorted_seeds
+            .into_iter()
+            .take(5)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut visited: HashSet<MemoryId> = by_id.keys().cloned().collect();
+        let mut added = 0usize;
         for seed in seed_ids {
+            if added >= MAX_LINK_NEIGHBORS {
+                break;
+            }
             if let Ok(links) = store.list_links(&seed) {
                 for link in links {
+                    if added >= MAX_LINK_NEIGHBORS {
+                        break;
+                    }
                     let neighbor = if link.from_id == seed {
                         link.to_id
                     } else {
                         link.from_id
                     };
-                    if by_id.contains_key(&neighbor) {
+                    if !visited.insert(neighbor.clone()) {
                         continue;
                     }
                     if let Ok(mem) = store.get_memory_scoped(&neighbor, &query.authorized_scope) {
@@ -129,6 +148,7 @@ pub fn search_memories_hybrid(
                                     scope_score: 0.6,
                                 },
                             );
+                            added += 1;
                         }
                     }
                 }

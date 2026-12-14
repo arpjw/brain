@@ -258,17 +258,38 @@ pub fn start_background(config: DaemonConfig) -> Result<DaemonHandle> {
         while !shutdown_loop.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    const MAX_DAEMON_FRAME_BYTES: u64 = 1024 * 1024;
                     let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
                     let Ok(reader_stream) = stream.try_clone() else {
                         continue;
                     };
                     let mut reader = BufReader::new(reader_stream);
                     let mut writer = stream;
-                    let mut line = String::new();
-                    while let Ok(n) = reader.read_line(&mut line) {
+                    loop {
+                        let mut buf = Vec::new();
+                        let read_res = std::io::Read::take(&mut reader, MAX_DAEMON_FRAME_BYTES + 1)
+                            .read_until(b'\n', &mut buf);
+                        let Ok(n) = read_res else {
+                            break;
+                        };
                         if n == 0 {
                             break;
                         }
+                        if (buf.len() as u64) > MAX_DAEMON_FRAME_BYTES {
+                            let resp = rpc_err(
+                                &Value::Null,
+                                -32600,
+                                "request frame exceeds 1 MiB daemon limit",
+                            );
+                            if let Ok(serialized) = serde_json::to_string(&resp) {
+                                let _ = writeln!(writer, "{serialized}");
+                                let _ = writer.flush();
+                            }
+                            break;
+                        }
+                        let line = String::from_utf8_lossy(&buf);
                         let trimmed = line.trim();
                         if !trimmed.is_empty() {
                             let resp =
@@ -278,7 +299,6 @@ pub fn start_background(config: DaemonConfig) -> Result<DaemonHandle> {
                                 let _ = writer.flush();
                             }
                         }
-                        line.clear();
                         if shutdown_loop.load(Ordering::SeqCst) {
                             break;
                         }

@@ -34,23 +34,59 @@ struct ScenarioResult {
 }
 
 #[derive(Debug, Serialize)]
+struct CategorizedScenario {
+    category: &'static str,
+    name: &'static str,
+    passed: bool,
+    details: String,
+}
+
+#[derive(Debug, Serialize)]
+struct EnvironmentMetadata {
+    os: &'static str,
+    arch: &'static str,
+    build_profile: &'static str,
+    evaluation_scope: &'static str,
+}
+
+#[derive(Debug, Serialize)]
 struct LatencyScaleResult {
     memories: usize,
+    db_size_bytes: u64,
     insert_total_ms: f64,
     insert_per_item_ms: f64,
     search_p50_ms: f64,
     search_p95_ms: f64,
+    search_p99_ms: f64,
     context_p95_ms: f64,
+    context_p99_ms: f64,
 }
 
 #[derive(Debug, Serialize)]
 struct BenchmarkReport {
+    environment: EnvironmentMetadata,
     scenarios_passed: usize,
     scenarios_total: usize,
     scope_violations: usize,
     stale_memory_exposures: usize,
-    scenarios: Vec<ScenarioResult>,
+    scenarios: Vec<CategorizedScenario>,
     latency: Vec<LatencyScaleResult>,
+}
+
+fn category_for(name: &str) -> &'static str {
+    if name.contains("scope") || name.contains("injection") || name.contains("security") {
+        "security"
+    } else if name.contains("checkpoint")
+        || name.contains("continuity")
+        || name.contains("negative")
+        || name.contains("schema_migration")
+    {
+        "engineering_continuity"
+    } else if name.contains("token") || name.contains("latency") {
+        "operational_performance"
+    } else {
+        "retrieval_correctness"
+    }
 }
 
 fn prov(harness: &str, source: SourceKind, repo: &RepositoryId) -> Provenance {
@@ -478,7 +514,10 @@ fn main() {
 
     // 12. Performance benchmarks at 100, 1,000, and 10,000 memories (plus 50,000 with --large)
     let large = std::env::args().any(|a| a == "--large");
-    let scales: Vec<usize> = if large {
+    let scale_100k = std::env::args().any(|a| a == "--scale-100k");
+    let scales: Vec<usize> = if scale_100k {
+        vec![100, 1_000, 10_000, 100_000]
+    } else if large {
         vec![100, 1_000, 10_000, 50_000]
     } else {
         vec![100, 1_000, 10_000]
@@ -489,12 +528,31 @@ fn main() {
     }
 
     let scenarios_passed = scenarios.iter().filter(|s| s.passed).count();
+    let categorized: Vec<CategorizedScenario> = scenarios
+        .into_iter()
+        .map(|s| CategorizedScenario {
+            category: category_for(s.name),
+            name: s.name,
+            passed: s.passed,
+            details: s.details,
+        })
+        .collect();
     let report = BenchmarkReport {
+        environment: EnvironmentMetadata {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            build_profile: if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            },
+            evaluation_scope: "Deterministic offline retrieval/security/latency suite; does not measure live LLM downstream task accuracy.",
+        },
         scenarios_passed,
-        scenarios_total: scenarios.len(),
+        scenarios_total: categorized.len(),
         scope_violations,
         stale_memory_exposures,
-        scenarios,
+        scenarios: categorized,
         latency,
     };
 
@@ -597,13 +655,18 @@ fn benchmark_scale(count: usize) -> LatencyScaleResult {
     }
     ctx_ms.sort_by(f64::total_cmp);
 
+    let db_size_bytes = std::fs::metadata(&db).map_or(0, |m| m.len());
+
     LatencyScaleResult {
         memories: count,
+        db_size_bytes,
         insert_total_ms: round2(insert_total_ms),
         insert_per_item_ms: round2(insert_total_ms / count as f64),
         search_p50_ms: round2(percentile(&search_ms, 50)),
         search_p95_ms: round2(percentile(&search_ms, 95)),
+        search_p99_ms: round2(percentile(&search_ms, 99)),
         context_p95_ms: round2(percentile(&ctx_ms, 95)),
+        context_p99_ms: round2(percentile(&ctx_ms, 99)),
     }
 }
 

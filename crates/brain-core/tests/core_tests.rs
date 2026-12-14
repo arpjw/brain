@@ -192,6 +192,77 @@ fn git_identity_handles_repo_worktree_and_non_git() {
     assert_eq!(id_wt.repository_id, id_main.repository_id);
 }
 
+#[test]
+fn git_identity_handles_detached_head_branch_rename_and_credentialed_remote() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("edge_repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "T"],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://alice:ghp_supersecret123456@github.com/org/private-repo.git",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+    for args in [&["add", "."][..], &["commit", "-m", "init"]] {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let before = ProjectIdentity::detect(&repo);
+    assert!(before.is_git);
+    let serialized = serde_json::to_string(&before).unwrap();
+    assert!(!serialized.contains("ghp_supersecret"));
+    assert!(!serialized.contains("alice:"));
+
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["branch", "-m", "renamed-branch"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let after_rename = ProjectIdentity::detect(&repo);
+    assert_eq!(before.repository_id, after_rename.repository_id);
+    assert_eq!(after_rename.branch.as_deref(), Some("renamed-branch"));
+
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["checkout", "--detach", "HEAD"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let detached = ProjectIdentity::detect(&repo);
+    assert_eq!(before.repository_id, detached.repository_id);
+}
+
 proptest! {
     #[test]
     fn prop_unrelated_repos_never_read_each_other(

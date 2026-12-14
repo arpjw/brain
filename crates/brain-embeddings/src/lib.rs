@@ -13,7 +13,8 @@ use sha2::{Digest, Sha256};
 /// Pluggable local embedding provider.
 pub trait Embedder: Send + Sync {
     /// Stable model identifier stored alongside vectors in SQLite.
-    fn model_id(&self) -> &'static str;
+    /// Must encode algorithm version and dimensionality to prevent incompatible vector reuse.
+    fn model_id(&self) -> &str;
 
     /// Output vector dimensionality.
     fn dimensions(&self) -> usize;
@@ -24,10 +25,12 @@ pub trait Embedder: Send + Sync {
 
 /// Deterministic offline feature-hashed word + bigram + char-trigram embedder.
 ///
-/// Requires no external model files, GPU, or network access.
+/// Note: this provides deterministic lexical/subword similarity without external model
+/// weights, GPU, or network access; it is not a learned neural semantic embedding model.
 #[derive(Debug, Clone)]
 pub struct LocalHashEmbedder {
     dims: usize,
+    model_id: String,
 }
 
 impl Default for LocalHashEmbedder {
@@ -38,8 +41,10 @@ impl Default for LocalHashEmbedder {
 
 impl LocalHashEmbedder {
     pub fn new(dims: usize) -> Self {
+        let dims = dims.clamp(32, 2048);
         Self {
-            dims: dims.clamp(32, 2048),
+            dims,
+            model_id: format!("local-hash-v1-d{dims}"),
         }
     }
 
@@ -55,8 +60,8 @@ impl LocalHashEmbedder {
 }
 
 impl Embedder for LocalHashEmbedder {
-    fn model_id(&self) -> &'static str {
-        "local-hash-v1"
+    fn model_id(&self) -> &str {
+        &self.model_id
     }
 
     fn dimensions(&self) -> usize {
@@ -197,7 +202,10 @@ pub fn semantic_search_scoped(
         .map(|(id, v)| (id, cosine_similarity(&q_vec, &v)))
         .filter(|(_, sim)| *sim > 0.05)
         .collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| a.0.as_str().cmp(b.0.as_str()))
+    });
     ranked.truncate(limit);
     Ok(ranked)
 }
@@ -217,7 +225,10 @@ pub fn find_near_duplicates(
         .map(|(id, v)| (id, cosine_similarity(&c_vec, &v)))
         .filter(|(_, sim)| *sim >= threshold)
         .collect();
-    dupes.sort_by(|a, b| b.1.total_cmp(&a.1));
+    dupes.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| a.0.as_str().cmp(b.0.as_str()))
+    });
     Ok(dupes)
 }
 

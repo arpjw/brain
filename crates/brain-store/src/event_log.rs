@@ -10,16 +10,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use brain_core::{BrainError, EventId, MemoryScope, Result, redact_text, validate_scope};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
+use rusqlite::{
+    Connection, OptionalExtension,
+    hooks::{AuthAction, Authorization},
+    limits::Limit,
+    params,
+    types::ValueRef,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::BrainStore;
 
 const MAX_SQL_RESULT_ROWS: usize = 200;
+const MAX_SQL_RESULT_BYTES: usize = 256 * 1024;
+const MAX_SQL_CELL_BYTES: usize = 16 * 1024;
+const MAX_SQL_STATEMENT_BYTES: usize = 4096;
+const MAX_SQL_PROGRESS_TICKS: u64 = 500; // 500 * 1,000 VM ops = 500,000 SQLite VM ops
+const MAX_SQL_WALL_TIME: Duration = Duration::from_millis(250);
 const MAX_SANDBOX_ROWS_PER_TABLE: usize = 25_000;
 
 /// Single immutable record from the L2 event log.
@@ -394,7 +407,15 @@ impl BrainStore {
     /// Execute a strictly read-only SQL query over an isolated in-memory sandbox populated
     /// exclusively with rows authorized for `authorized_scope`.
     ///
-    /// This guarantees both zero write mutations and mathematical scope isolation.
+    /// Defense-in-depth protections enforced on the ephemeral sandbox:
+    /// - Only rows matching `authorized_scope` are copied into the in-memory DB.
+    /// - `PRAGMA query_only = ON` + SQLite C-level authorizer allowlist (`SELECT`, `READ`,
+    ///   `RECURSIVE`, and safe scalar/aggregate functions; blocks `load_extension`,
+    ///   `zeroblob`, `randomblob`, `ATTACH`, `PRAGMA`, and all DML/DDL).
+    /// - SQLite engine limits (`SQLITE_LIMIT_LENGTH`, `SQLITE_LIMIT_SQL_LENGTH`,
+    ///   `SQLITE_LIMIT_EXPR_DEPTH`, `SQLITE_LIMIT_COMPOUND_SELECT`, `SQLITE_LIMIT_ATTACHED`).
+    /// - SQLite progress handler aborting runaway CTEs/joins after 500k VM steps or 250ms.
+    /// - Strict output row count (`<= 200`) and serialized result byte budget (`<= 256 KiB`).
     pub fn query_events_readonly(
         &self,
         authorized_scope: &MemoryScope,
@@ -605,9 +626,63 @@ impl BrainStore {
                 .map_err(|e| BrainError::Storage(e.to_string()))?;
         }
 
-        // Lock sandbox strictly read-only before executing agent-supplied SQL.
+        // Lock sandbox strictly read-only, apply C-level SQLite limits, authorizer, and
+        // progress-handler DoS guard before preparing or executing agent-supplied SQL.
         sandbox
             .execute_batch("PRAGMA query_only = ON;")
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+
+        sandbox
+            .set_limit(Limit::SQLITE_LIMIT_LENGTH, 64 * 1024)
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        sandbox
+            .set_limit(
+                Limit::SQLITE_LIMIT_SQL_LENGTH,
+                MAX_SQL_STATEMENT_BYTES as i32,
+            )
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        sandbox
+            .set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, 32)
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        sandbox
+            .set_limit(Limit::SQLITE_LIMIT_COMPOUND_SELECT, 16)
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        sandbox
+            .set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+
+        sandbox
+            .authorizer(Some(|ctx: rusqlite::hooks::AuthContext<'_>| {
+                match ctx.action {
+                    AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => {
+                        Authorization::Allow
+                    }
+                    AuthAction::Function { function_name } => {
+                        let lower = function_name.to_ascii_lowercase();
+                        if matches!(
+                            lower.as_str(),
+                            "load_extension" | "zeroblob" | "randomblob" | "sqlite_source_id"
+                        ) {
+                            Authorization::Deny
+                        } else {
+                            Authorization::Allow
+                        }
+                    }
+                    _ => Authorization::Deny,
+                }
+            }))
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+
+        let ticks = AtomicU64::new(0);
+        let started = Instant::now();
+        sandbox
+            .progress_handler(
+                1000,
+                Some(move || {
+                    let n = ticks.fetch_add(1, Ordering::Relaxed) + 1;
+                    n > MAX_SQL_PROGRESS_TICKS || started.elapsed() > MAX_SQL_WALL_TIME
+                }),
+            )
             .map_err(|e| BrainError::Storage(e.to_string()))?;
 
         let limit = max_rows.clamp(1, MAX_SQL_RESULT_ROWS);
@@ -621,6 +696,7 @@ impl BrainStore {
 
         let mut rows_out = Vec::new();
         let mut truncated = false;
+        let mut total_bytes = 0usize;
         let mut rows = stmt
             .query([])
             .map_err(|e| BrainError::Validation(format!("SQL execution error: {e}")))?;
@@ -628,22 +704,43 @@ impl BrainStore {
             .next()
             .map_err(|e| BrainError::Validation(format!("SQL row error: {e}")))?
         {
-            if rows_out.len() >= limit {
+            if rows_out.len() >= limit || total_bytes >= MAX_SQL_RESULT_BYTES {
                 truncated = true;
                 break;
             }
             let mut vals = Vec::with_capacity(col_count);
             for i in 0..col_count {
                 let v = match row.get_ref(i) {
-                    Ok(ValueRef::Integer(n)) => Value::from(n),
-                    Ok(ValueRef::Real(f)) => Value::from(f),
+                    Ok(ValueRef::Integer(n)) => {
+                        total_bytes += 8;
+                        Value::from(n)
+                    }
+                    Ok(ValueRef::Real(f)) => {
+                        total_bytes += 8;
+                        Value::from(f)
+                    }
                     Ok(ValueRef::Text(bytes)) => {
-                        Value::String(String::from_utf8_lossy(bytes).into_owned())
+                        let s = String::from_utf8_lossy(bytes);
+                        if s.len() > MAX_SQL_CELL_BYTES {
+                            let mut end = MAX_SQL_CELL_BYTES;
+                            while end > 0 && !s.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            total_bytes += end;
+                            Value::String(format!("{}...[truncated]", &s[..end]))
+                        } else {
+                            total_bytes += s.len();
+                            Value::String(s.into_owned())
+                        }
                     }
                     Ok(ValueRef::Blob(bytes)) => {
+                        total_bytes += 32;
                         Value::String(format!("<blob {} bytes>", bytes.len()))
                     }
-                    Ok(ValueRef::Null) | Err(_) => Value::Null,
+                    Ok(ValueRef::Null) | Err(_) => {
+                        total_bytes += 4;
+                        Value::Null
+                    }
                 };
                 vals.push(v);
             }
@@ -1025,6 +1122,62 @@ impl BrainStore {
             episode_summary: Some(clean_summary),
         })
     }
+
+    /// Explicitly purge a recorded L2 event and its derived L1 notes, FTS5 row, and referencing
+    /// L0 hot-cache entries when a user requests privacy deletion.
+    ///
+    /// User-requested privacy deletion takes precedence over append-only event retention.
+    /// Physical SQLite page/WAL sanitization remains subject to filesystem/SQLite boundaries
+    /// documented in `SECURITY.md`.
+    pub fn purge_event_scoped(
+        &mut self,
+        event_seq: u64,
+        authorized_scope: &MemoryScope,
+    ) -> Result<bool> {
+        validate_scope(authorized_scope)?;
+        let found: Option<(String, String)> = self
+            .connection()
+            .query_row(
+                "SELECT id, scope_json FROM events WHERE rowid = ?1",
+                params![event_seq as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+
+        let Some((event_id, scope_json)) = found else {
+            return Ok(false);
+        };
+        let event_scope: MemoryScope = serde_json::from_str(&scope_json)
+            .map_err(|e| BrainError::Serialization(e.to_string()))?;
+        if !authorized_scope.can_read(&event_scope) {
+            return Err(BrainError::ScopeDenied(format!(
+                "event seq {event_seq} is outside authorized scope"
+            )));
+        }
+
+        // Invalidate any L0 hot-cache entries that cite this event sequence.
+        for entry in self.hot_cache_list(authorized_scope, false, 500)? {
+            if entry.source_event_seqs.contains(&event_seq) {
+                let _ = self.hot_cache_invalidate(authorized_scope, &entry.key, None);
+            }
+        }
+
+        let conn = self.connection();
+        conn.execute(
+            "DELETE FROM event_notes WHERE event_id = ?1 OR event_seq = ?2",
+            params![event_id, event_seq as i64],
+        )
+        .map_err(|e| BrainError::Storage(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM events_fts WHERE event_id = ?1 OR seq = ?2",
+            params![event_id, event_seq as i64],
+        )
+        .map_err(|e| BrainError::Storage(e.to_string()))?;
+        conn.execute("DELETE FROM events WHERE id = ?1", params![event_id])
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        Ok(true)
+    }
 }
 
 fn validate_readonly_sql(sql: &str) -> Result<()> {
@@ -1032,7 +1185,7 @@ fn validate_readonly_sql(sql: &str) -> Result<()> {
     if trimmed.is_empty() {
         return Err(BrainError::Validation("SQL query cannot be empty".into()));
     }
-    if trimmed.len() > 8192 {
+    if trimmed.len() > MAX_SQL_STATEMENT_BYTES {
         return Err(BrainError::Validation("SQL query too long".into()));
     }
     // Disallow multi-statement queries (except a single optional trailing semicolon).

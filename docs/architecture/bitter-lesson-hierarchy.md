@@ -1,12 +1,12 @@
 # Three-Tier Memory Hierarchy (Bitter-Lesson Architecture)
 
-Inspired by [*The bitter lesson for agent memory*](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory) (Arjun Kumar, Hatchery, Dec 2026), `brain` complements its typed memory ontology with a lossless, three-tier hierarchy over an immutable event log:
+Inspired by [*The bitter lesson for agent memory*](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory) (Arjun Kumar, Hatchery, Dec 2026), `brain` complements its typed memory ontology with a three-tier hierarchy over an append-only log of normalized recorded events:
 
 | Tier | Backing Storage | Hops | Purpose |
 |---|---|---|---|
 | **L0 — Hot Cache** | `hot_cache` table | **0 hops** | Frequently accessed materialized key/value views with explicit L2 `source_event_seqs` provenance and event-driven invalidation (`invalidated_by_seq`). Injected directly into `assemble_context`. |
 | **L1 — High-Scent Index** | `session_episodes`, `event_notes`, `memories` | **1 hop** | Compact pointers (`session_id`, `first_seq..=last_seq`, episode summaries, task-agent event notes) that maximize information scent so agents never give up searching early. |
-| **L2 — Immutable Event Log** | `events` + `events_fts` (SQLite FTS5) | **1–2 hops** | Append-only lossless source of truth. Defers compression until query time so frontier models can reconstruct exact details (e.g. mid-run schema migrations) via FTS5 snippet search, verbatim window reads, and read-only SQL. |
+| **L2 — Recorded Event Log** | `events` + `events_fts` (SQLite FTS5) | **1–2 hops** | Append-only store of normalized recorded events (not full raw conversation transcripts by default). Defers compression until query time so frontier models can reconstruct exact recorded details (e.g. mid-run schema migrations) via FTS5 snippet search, verbatim window reads, and bounded read-only SQL. |
 
 ## Closed-Loop Agentic Retrieval Tools
 
@@ -27,4 +27,8 @@ Exposed identically over MCP (`brain mcp`) and CLI (`brain log` / `brain cache`)
 2. Populates an **ephemeral isolated in-memory SQLite database** containing *only* rows authorized by `authorized_scope.authorized_read_keys()`.
 3. Locks the sandbox with `PRAGMA query_only = ON;` and caps returned rows at 200.
 
-This makes both cross-scope data leakage and database mutation mathematically impossible even under arbitrary adversarial SQL inputs.
+The ephemeral sandbox enforces defense-in-depth against cross-scope reads, mutation, and computational DoS via:
+- Pre-copy scope filtering (only authorized-scope rows exist in the in-memory DB).
+- SQLite `AuthAction` authorizer allowing `SELECT`/`READ`/`RECURSIVE` and denying DML/DDL/attachments and dangerous functions (`load_extension`, `zeroblob`, `randomblob`, `sqlite_source_id`).
+- SQLite resource limits (`SQLITE_LIMIT_SQL_LENGTH`, `SQLITE_LIMIT_LENGTH`, `SQLITE_LIMIT_EXPR_DEPTH`, `SQLITE_LIMIT_COMPOUND_SELECT`, `SQLITE_LIMIT_ATTACHED = 0`).
+- VM `progress_handler` + 250 ms wall-time cutoff and 256 KiB total output / 16 KiB per-cell caps.

@@ -120,6 +120,42 @@ fn l2_event_log_describe_fts_window_and_sandboxed_sql_work_with_strict_isolation
             .unwrap_err();
         assert!(matches!(err, BrainError::Validation(_)));
     }
+
+    // 6. Adversarial SQL DoS & authorizer regressions:
+    let started = std::time::Instant::now();
+    let cte_res = store.query_events_readonly(
+        &scope_a,
+        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT count(*) FROM cnt",
+        10,
+    );
+    assert!(cte_res.is_err(), "runaway recursive CTE must be aborted");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "runaway CTE took too long: {:?}",
+        started.elapsed()
+    );
+
+    assert!(
+        store
+            .query_events_readonly(&scope_a, "SELECT zeroblob(100000000)", 5)
+            .is_err()
+    );
+    assert!(
+        store
+            .query_events_readonly(&scope_a, "SELECT randomblob(1000000)", 5)
+            .is_err()
+    );
+    assert!(
+        store
+            .query_events_readonly(&scope_a, "SELECT load_extension('evil')", 5)
+            .is_err()
+    );
+
+    let nested = format!("SELECT 1{}", "+1".repeat(60));
+    assert!(store.query_events_readonly(&scope_a, &nested, 5).is_err());
+
+    let huge = format!("SELECT '{}'", "a".repeat(5000));
+    assert!(store.query_events_readonly(&scope_a, &huge, 5).is_err());
 }
 
 #[test]
@@ -201,4 +237,78 @@ fn l0_hot_cache_and_l1_notes_and_episodes_work_with_invalidation_and_scope_check
         .attach_event_note(&scope_b, 2, "unauthorized", "attacker")
         .unwrap_err();
     assert!(matches!(err, BrainError::ScopeDenied(_)));
+}
+
+#[test]
+fn privacy_deletion_and_secret_redaction_hold_across_l0_l1_l2_and_embeddings() {
+    let mut store = BrainStore::open_in_memory().unwrap();
+    let scope_a = MemoryScope::Repository {
+        workspace_id: None,
+        repository_id: RepositoryId::parse("repo_priv_a").unwrap(),
+    };
+    let scope_b = MemoryScope::Repository {
+        workspace_id: None,
+        repository_id: RepositoryId::parse("repo_priv_b").unwrap(),
+    };
+
+    let fake_key = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890";
+    ingest(
+        &mut store,
+        &scope_a,
+        Some("ses_priv"),
+        EventKind::ToolExecuted,
+        json!({ "note": format!("leaked {fake_key} in output") }),
+    );
+    let evs = store.read_event_window(&scope_a, 1, 10, None, 10).unwrap();
+    assert!(!evs[0].payload.to_string().contains(fake_key));
+
+    let cached = store
+        .hot_cache_set(
+            &scope_a,
+            "api_token_hint",
+            &format!("key={fake_key}"),
+            vec![1],
+        )
+        .unwrap();
+    assert!(!cached.value.contains(fake_key));
+
+    let note = store
+        .attach_event_note(&scope_a, 1, &format!("saw {fake_key}"), "agent")
+        .unwrap();
+    assert!(!note.note.contains(fake_key));
+
+    let ep = store
+        .upsert_session_episode(&scope_a, "ses_priv", &format!("session saw {fake_key}"))
+        .unwrap();
+    assert!(!ep.episode_summary.as_deref().unwrap().contains(fake_key));
+
+    assert!(matches!(
+        store.purge_event_scoped(1, &scope_b),
+        Err(BrainError::ScopeDenied(_))
+    ));
+    assert!(store.purge_event_scoped(1, &scope_a).unwrap());
+    assert!(
+        store
+            .read_event_window(&scope_a, 1, 10, None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .search_events(&scope_a, "leaked", 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_event_notes(&scope_a, None, None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .hot_cache_list(&scope_a, false, 10)
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -216,6 +216,7 @@ pub fn assemble_context(store: &BrainStore, req: &ContextRequest) -> Result<Cont
     ];
 
     let mut sections = Vec::new();
+    let mut omitted_count = 0usize;
     for (heading, kinds) in buckets {
         let mut items = Vec::new();
         let header = format!("{heading}\n{}\n", "-".repeat(heading.len()));
@@ -226,6 +227,7 @@ pub fn assemble_context(store: &BrainStore, req: &ContextRequest) -> Result<Cont
             let line = render_item(&item);
             let tentative_addition = header.len() + section_buf.len() + line.len() + 1;
             if !fits(out.len(), tentative_addition) {
+                omitted_count += 1;
                 continue;
             }
             section_buf.push_str(&line);
@@ -240,6 +242,15 @@ pub fn assemble_context(store: &BrainStore, req: &ContextRequest) -> Result<Cont
                 heading: heading.to_string(),
                 items,
             });
+        }
+    }
+
+    if omitted_count > 0 {
+        let note = format!(
+            "Omitted due to token budget: {omitted_count} additional memories in scope (use `brain_recall` / `brain_log_search` for deeper lookup).\n\n"
+        );
+        if fits(out.len(), note.len()) {
+            out.push_str(&note);
         }
     }
 
@@ -285,6 +296,16 @@ pub fn assemble_context(store: &BrainStore, req: &ContextRequest) -> Result<Cont
 }
 
 fn to_context_item(mem: &Memory) -> ContextItem {
+    const MAX_ITEM_CONTENT_BYTES: usize = 600;
+    let content = if mem.content.len() > MAX_ITEM_CONTENT_BYTES {
+        let mut end = MAX_ITEM_CONTENT_BYTES;
+        while end > 0 && !mem.content.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...[truncated]", &mem.content[..end])
+    } else {
+        mem.content.clone()
+    };
     ContextItem {
         id: mem.id.clone(),
         kind: mem.kind,
@@ -292,7 +313,7 @@ fn to_context_item(mem: &Memory) -> ContextItem {
         scope: mem.scope.canonical_key(),
         source: mem.provenance.source_kind.to_string(),
         title: mem.title.clone(),
-        content: mem.content.clone(),
+        content,
         evidence: mem
             .evidence
             .iter()

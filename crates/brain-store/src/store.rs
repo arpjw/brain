@@ -427,6 +427,13 @@ impl BrainStore {
         )
         .map_err(|e| BrainError::Storage(format!("failed to clear FTS row: {e}")))?;
 
+        // Invalidate any stale derived embeddings when a memory is revised.
+        tx.execute(
+            "DELETE FROM memory_embeddings WHERE memory_id = ?1",
+            params![mem.id.as_str()],
+        )
+        .map_err(|e| BrainError::Storage(format!("failed to invalidate stale embedding: {e}")))?;
+
         if mem.status.is_current() {
             insert_fts_tx(&tx, &mem)?;
         }
@@ -481,6 +488,13 @@ impl BrainStore {
             params![id.as_str()],
         )
         .map_err(|e| BrainError::Storage(format!("failed to remove FTS entry: {e}")))?;
+
+        // Ensure retracted or purged memories cannot resurface via derived vector storage.
+        tx.execute(
+            "DELETE FROM memory_embeddings WHERE memory_id = ?1",
+            params![id.as_str()],
+        )
+        .map_err(|e| BrainError::Storage(format!("failed to remove embedding entry: {e}")))?;
 
         if purge {
             tx.execute("DELETE FROM memories WHERE id = ?1", params![id.as_str()])
@@ -1525,41 +1539,47 @@ impl BrainStore {
         let payload_json = serde_json::to_string(&envelope.payload)
             .map_err(|e| BrainError::Serialization(e.to_string()))?;
 
-        self.conn
-            .execute(
-                "INSERT INTO events
-                 (id, schema_version, kind, source_json, session_id, scope_key, scope_json, idempotency_key, timestamp, payload_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    envelope.id.as_str(),
-                    envelope.schema_version,
-                    envelope.kind.as_str(),
-                    source_json,
-                    envelope.session_id.as_ref().map(SessionId::as_str),
-                    envelope.scope.canonical_key(),
-                    scope_json,
-                    envelope.idempotency_key,
-                    envelope.timestamp.to_rfc3339(),
-                    payload_json,
-                ],
-            )
-            .map_err(|e| BrainError::Storage(format!("failed to store event: {e}")))?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| BrainError::Storage(format!("failed to start event tx: {e}")))?;
 
-        let event_seq = self.conn.last_insert_rowid();
-        self.conn
-            .execute(
-                "INSERT INTO events_fts (event_id, seq, scope_key, session_id, kind, payload_text)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    envelope.id.as_str(),
-                    event_seq,
-                    envelope.scope.canonical_key(),
-                    envelope.session_id.as_ref().map_or("", SessionId::as_str),
-                    envelope.kind.as_str(),
-                    payload_json,
-                ],
-            )
-            .map_err(|e| BrainError::Storage(format!("failed to index event in FTS5: {e}")))?;
+        tx.execute(
+            "INSERT INTO events
+             (id, schema_version, kind, source_json, session_id, scope_key, scope_json, idempotency_key, timestamp, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                envelope.id.as_str(),
+                envelope.schema_version,
+                envelope.kind.as_str(),
+                source_json,
+                envelope.session_id.as_ref().map(SessionId::as_str),
+                envelope.scope.canonical_key(),
+                scope_json,
+                envelope.idempotency_key,
+                envelope.timestamp.to_rfc3339(),
+                payload_json,
+            ],
+        )
+        .map_err(|e| BrainError::Storage(format!("failed to store event: {e}")))?;
+
+        let event_seq = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO events_fts (event_id, seq, scope_key, session_id, kind, payload_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                envelope.id.as_str(),
+                event_seq,
+                envelope.scope.canonical_key(),
+                envelope.session_id.as_ref().map_or("", SessionId::as_str),
+                envelope.kind.as_str(),
+                payload_json,
+            ],
+        )
+        .map_err(|e| BrainError::Storage(format!("failed to index event in FTS5: {e}")))?;
+
+        tx.commit()
+            .map_err(|e| BrainError::Storage(format!("failed to commit event: {e}")))?;
 
         // Deterministic extraction for high-signal structured events.
         let mut extracted_memories = Vec::new();
