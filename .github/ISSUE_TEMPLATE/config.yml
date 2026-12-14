@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability? Read SECURITY.md
+    url: https://github.com/arpjw/brain/blob/main/SECURITY.md
+    about: Please do not report security vulnerabilities in public issues.
+  - name: Contributing an agent integration
+    url: https://github.com/arpjw/brain/blob/main/docs/guides/contributing-an-integration.md
+    about: Guide and checklist for adding or live-testing a new coding agent.

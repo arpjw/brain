@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 390" width="860" height="390" role="img" aria-label="Cross-agent memory flow across Codex, Antigravity, and other harnesses">
+  <defs>
+    <marker id="arrow-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6e7681"/>
+    </marker>
+    <marker id="arrow-accent-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+  </defs>
+
+  <rect width="860" height="390" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+
+  <!-- Section caption -->
+  <text x="430" y="30" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" letter-spacing="1.2" fill="#8b949e">CROSS-AGENT CONTINUITY · LOCAL SQLITE MEMORY</text>
+
+  <!-- Live-verified harnesses (left & center-left) -->
+  <g>
+    <rect x="40" y="52" width="170" height="66" rx="12" fill="#2d2009" stroke="#d97706" stroke-width="1.5"/>
+    <text x="125" y="79" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#f0f6fc">Codex</text>
+    <text x="125" y="100" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#fbbf24">live verified · session 1</text>
+  </g>
+
+  <g>
+    <rect x="235" y="52" width="170" height="66" rx="12" fill="#2d2009" stroke="#d97706" stroke-width="1.5"/>
+    <text x="320" y="79" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#f0f6fc">Antigravity</text>
+    <text x="320" y="100" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#fbbf24">live verified · session 2</text>
+  </g>
+
+  <!-- Other compatible harnesses -->
+  <g>
+    <rect x="440" y="52" width="118" height="66" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <text x="499" y="79" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Claude Code</text>
+    <text x="499" y="100" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#8b949e">MCP + hooks</text>
+  </g>
+  <g>
+    <rect x="572" y="52" width="118" height="66" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <text x="631" y="79" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Cursor / OpenCode</text>
+    <text x="631" y="100" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#8b949e">MCP config</text>
+  </g>
+  <g>
+    <rect x="704" y="52" width="116" height="66" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <text x="762" y="79" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Custom agents</text>
+    <text x="762" y="100" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#8b949e">CLI / SDK / MCP</text>
+  </g>
+
+  <!-- Flow arrows into brain -->
+  <path d="M 125 118 L 125 148 Q 125 162 140 162 L 325 162 L 325 182" fill="none" stroke="#f59e0b" stroke-width="2" marker-end="url(#arrow-accent-dark)"/>
+  <rect x="132" y="138" width="166" height="20" rx="5" fill="#0d1117"/>
+  <text x="215" y="152" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#fbbf24">1. remember + checkpoint</text>
+
+  <path d="M 380 184 L 380 150 Q 380 138 368 138 L 320 138 L 320 122" fill="none" stroke="#f59e0b" stroke-width="2" marker-end="url(#arrow-accent-dark)"/>
+  <rect x="330" y="128" width="124" height="20" rx="5" fill="#0d1117"/>
+  <text x="392" y="142" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#fbbf24">2. recall + context</text>
+
+  <path d="M 499 118 L 499 162 L 499 182" fill="none" stroke="#6e7681" stroke-width="1.3" stroke-dasharray="4 4" marker-end="url(#arrow-dark)"/>
+  <path d="M 631 118 L 631 158 Q 631 168 621 168 L 545 168 L 545 182" fill="none" stroke="#6e7681" stroke-width="1.3" stroke-dasharray="4 4" marker-end="url(#arrow-dark)"/>
+  <path d="M 762 118 L 762 168 Q 762 176 752 176 L 568 176 L 568 184" fill="none" stroke="#6e7681" stroke-width="1.3" stroke-dasharray="4 4" marker-end="url(#arrow-dark)"/>
+
+  <!-- Central brain box -->
+  <rect x="260" y="186" width="340" height="72" rx="14" fill="#1c2128" stroke="#f0f6fc" stroke-width="1.8"/>
+  <g transform="translate(278, 198) scale(0.74)">
+    
+    <g fill="none" stroke="#f0f6fc" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Left hemisphere -->
+      <path d="M 28 14 C 17 14 11 21 11 32 C 11 43 17 50 28 50"/>
+      <!-- Right hemisphere -->
+      <path d="M 36 14 C 47 14 53 21 53 32 C 53 43 47 50 36 50"/>
+      <!-- Internal memory links -->
+      <line x1="20" y1="24" x2="32" y2="32" stroke="#f0f6fc" stroke-width="2" opacity="0.65"/>
+      <line x1="20" y1="40" x2="32" y2="32" stroke="#f0f6fc" stroke-width="2" opacity="0.65"/>
+      <line x1="44" y1="24" x2="32" y2="32" stroke="#f0f6fc" stroke-width="2" opacity="0.65"/>
+      <line x1="44" y1="40" x2="32" y2="32" stroke="#f0f6fc" stroke-width="2" opacity="0.65"/>
+      <line x1="28" y1="14" x2="28" y2="50" stroke="#f0f6fc" stroke-width="1.6" stroke-dasharray="2 4" opacity="0.35"/>
+      <line x1="36" y1="14" x2="36" y2="50" stroke="#f0f6fc" stroke-width="1.6" stroke-dasharray="2 4" opacity="0.35"/>
+    </g>
+    <!-- Hemisphere nodes -->
+    <circle cx="20" cy="24" r="3.4" fill="#1c2128" stroke="#f0f6fc" stroke-width="2"/>
+    <circle cx="20" cy="40" r="3.4" fill="#1c2128" stroke="#f0f6fc" stroke-width="2"/>
+    <circle cx="44" cy="24" r="3.4" fill="#1c2128" stroke="#f0f6fc" stroke-width="2"/>
+    <circle cx="44" cy="40" r="3.4" fill="#1c2128" stroke="#f0f6fc" stroke-width="2"/>
+    <!-- Shared center bridge node -->
+    <circle cx="32" cy="32" r="5" fill="#f59e0b"/>
+    
+  </g>
+  <text x="338" y="218" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#f0f6fc">brain</text>
+  <text x="338" y="240" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" fill="#9ca3af">local SQLite · Git-scoped · MCP stdio</text>
+
+  <!-- Lines from brain to stored knowledge -->
+  <path d="M 330 258 L 330 278 L 135 278 L 135 294" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#arrow-dark)"/>
+  <path d="M 400 258 L 400 278 L 332 278 L 332 294" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#arrow-dark)"/>
+  <path d="M 460 258 L 460 278 L 528 278 L 528 294" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#arrow-dark)"/>
+  <path d="M 530 258 L 530 278 L 725 278 L 725 294" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#arrow-dark)"/>
+
+  <!-- Bottom 4 knowledge cards -->
+  <g>
+    <rect x="40" y="298" width="188" height="66" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <text x="134" y="324" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Decisions</text>
+    <text x="134" y="346" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9ca3af">What was chosen &amp; why</text>
+  </g>
+  <g>
+    <rect x="238" y="298" width="188" height="66" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <text x="332" y="324" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Failed attempts</text>
+    <text x="332" y="346" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9ca3af">Dead ends not to repeat</text>
+  </g>
+  <g>
+    <rect x="434" y="298" width="188" height="66" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <text x="528" y="324" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Checkpoints</text>
+    <text x="528" y="346" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9ca3af">Completed, remaining, next</text>
+  </g>
+  <g>
+    <rect x="632" y="298" width="188" height="66" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <text x="726" y="324" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f0f6fc">Project knowledge</text>
+    <text x="726" y="346" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9ca3af">Constraints &amp; evidence</text>
+  </g>
+</svg>

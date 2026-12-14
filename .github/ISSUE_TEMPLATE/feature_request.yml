@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest an improvement or new idea for brain
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem you're trying to solve
+      description: What feels annoying, slow, or missing in your workflow today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed improvement
+      description: How would you like brain to behave?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds you've tried
+      description: Optional.
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Relevant use case / agents
+      description: Which coding agents or workflows would benefit?

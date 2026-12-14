@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 370" width="820" height="370" role="img" aria-label="Technical workspace architecture of brain">
+  <defs>
+    <marker id="aarrow-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6e7681"/>
+    </marker>
+  </defs>
+  <rect width="820" height="370" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <text x="410" y="28" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" letter-spacing="1.2" fill="#8b949e">RUNTIME ARCHITECTURE · RUST WORKSPACE CRATES</text>
+
+  <!-- Row 1: Interfaces -->
+  <rect x="36" y="48" width="174" height="58" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text x="123" y="73" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#f0f6fc">brain-mcp</text>
+  <text x="123" y="92" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9ca3af">stdio JSON-RPC · 18 tools</text>
+
+  <rect x="226" y="48" width="174" height="58" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text x="313" y="73" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#f0f6fc">brain-cli</text>
+  <text x="313" y="92" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9ca3af">CLI · connect · wrap · ui</text>
+
+  <rect x="416" y="48" width="174" height="58" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text x="503" y="73" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#f0f6fc">brain-sdk</text>
+  <text x="503" y="92" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9ca3af">Rust · Python · TypeScript</text>
+
+  <rect x="606" y="48" width="178" height="58" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text x="695" y="73" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#f0f6fc">brain-daemon</text>
+  <text x="695" y="92" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9ca3af">0600 Unix IPC · 1 MiB cap</text>
+
+  <!-- Connectors 1 -> 2 -->
+  <line x1="123" y1="106" x2="123" y2="128" stroke="#6e7681" stroke-width="1.4" marker-end="url(#aarrow-dark)"/>
+  <line x1="313" y1="106" x2="313" y2="128" stroke="#6e7681" stroke-width="1.4" marker-end="url(#aarrow-dark)"/>
+  <line x1="503" y1="106" x2="503" y2="128" stroke="#6e7681" stroke-width="1.4" marker-end="url(#aarrow-dark)"/>
+  <line x1="695" y1="106" x2="695" y2="128" stroke="#6e7681" stroke-width="1.4" marker-end="url(#aarrow-dark)"/>
+
+  <!-- Row 2: brain-core -->
+  <rect x="36" y="132" width="748" height="60" rx="11" fill="#2d2009" stroke="#d97706" stroke-width="1.4"/>
+  <text x="58" y="158" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" fill="#f0f6fc">brain-core</text>
+  <text x="58" y="178" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#9ca3af">Typed memory ontology · Git-aware scope hierarchy · State machine · Secret redaction · Path &amp; payload validation</text>
+
+  <!-- Connectors 2 -> 3 -->
+  <line x1="250" y1="192" x2="250" y2="214" stroke="#6e7681" stroke-width="1.4" marker-end="url(#aarrow-dark)"/>
+  <line x1="590" y1="192" x2="590" y2="214" stroke="#6e7681" stroke-width="1.4" marker-end="url(#aarrow-dark)"/>
+
+  <!-- Row 3: Retrieval & Embeddings -->
+  <rect x="36" y="218" width="440" height="58" rx="10" fill="#161b22" stroke="#484f58"/>
+  <text x="58" y="243" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#f0f6fc">brain-retrieval</text>
+  <text x="58" y="263" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9ca3af">Scoped FTS5 · Hybrid RRF · Deterministic link expansion · Bounded context</text>
+
+  <rect x="492" y="218" width="292" height="58" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text x="514" y="243" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700" fill="#f0f6fc">brain-embeddings</text>
+  <text x="514" y="263" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9ca3af">Offline feature-hashing (local-hash-v1-dN)</text>
+
+  <!-- Connectors 3 -> 4 -->
+  <line x1="250" y1="276" x2="250" y2="296" stroke="#6e7681" stroke-width="1.4" marker-end="url(#aarrow-dark)"/>
+  <line x1="590" y1="276" x2="590" y2="296" stroke="#6e7681" stroke-width="1.4" marker-end="url(#aarrow-dark)"/>
+
+  <!-- Row 4: brain-store -->
+  <rect x="36" y="300" width="748" height="52" rx="11" fill="#1c2128" stroke="#f0f6fc" stroke-width="1.4"/>
+  <text x="58" y="324" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700" fill="#f0f6fc">brain-store</text>
+  <text x="172" y="324" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#9ca3af">Bundled SQLite (WAL · FTS5 · Schema v3) · Revisions · Checkpoints · L0/L1/L2 · Bounded SQL sandbox</text>
+  <text x="58" y="342" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#8b949e">Offline by default · Zero telemetry · No external model calls</text>
+</svg>

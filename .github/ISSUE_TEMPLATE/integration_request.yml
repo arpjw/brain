@@ -1,0 +1,53 @@
+name: Integration request
+description: Request or propose support for another coding agent harness
+labels: ["integration"]
+body:
+  - type: input
+    id: harness_name
+    attributes:
+      label: Agent or harness name
+      placeholder: e.g. OpenCode, T3 Code, Zed Agent, Windsurf
+    validations:
+      required: true
+
+  - type: input
+    id: docs_url
+    attributes:
+      label: Official documentation URL
+      placeholder: Link to the harness's MCP, plugin, or hook documentation
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mcp_support
+    attributes:
+      label: Does it support stdio MCP servers?
+      options:
+        - Yes
+        - Partial / experimental
+        - No
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: lifecycle
+    attributes:
+      label: Lifecycle hooks or instruction mechanisms
+      description: Does the harness support session hooks, plugins, or global instruction files (like AGENTS.md / GEMINI.md)?
+
+  - type: dropdown
+    id: depth
+    attributes:
+      label: Desired integration depth
+      options:
+        - MCP config + instruction snippet
+        - Automatic lifecycle hooks (SessionStart / Stop)
+        - Custom adapter / SDK wrapper
+
+  - type: checkboxes
+    id: willing_to_contribute
+    attributes:
+      label: Interest in helping
+      options:
+        - label: I'd be interested in testing or contributing a PR for this integration
