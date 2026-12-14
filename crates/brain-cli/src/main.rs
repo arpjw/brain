@@ -503,13 +503,15 @@ fn main() -> ExitCode {
         )
         .init();
 
-    let cli = Cli::parse();
     // Windows defaults to a 1 MiB main-thread stack, which unoptimized debug builds
-    // of a large CLI dispatch can exceed; run on an 8 MiB thread to match Unix.
+    // of clap's derived Parser + CLI dispatch can exceed; run both on an 8 MiB thread.
     let outcome = std::thread::Builder::new()
         .name("brain-main".into())
         .stack_size(8 * 1024 * 1024)
-        .spawn(move || run(cli))
+        .spawn(|| {
+            let cli = Cli::parse();
+            run(cli)
+        })
         .expect("failed to spawn main worker thread")
         .join()
         .expect("main worker thread panicked");
