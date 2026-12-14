@@ -263,6 +263,17 @@ pub fn tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "brain_blame",
+            "description": "Explain why a repository-relative file exists by joining decisions, negative knowledge, L2 events, and git log commits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string" }
+                },
+                "required": ["file"]
+            }
+        }),
     ]
 }
 

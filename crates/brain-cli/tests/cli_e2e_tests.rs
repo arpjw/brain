@@ -231,3 +231,52 @@ fn multiprocess_concurrent_cli_writes_preserve_integrity() {
     assert_eq!(doc_json["current_memories_count"], 8);
     assert_eq!(doc_json["fts_in_sync"], true);
 }
+
+#[test]
+fn brain_wrap_auto_captures_negative_knowledge_and_recovery() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let work_dir = tmp.path().join("proj");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let bin = brain_bin();
+
+    // 1. Wrapped failing command exits with non-zero and records a Negative memory + L0 cache entry.
+    let fail = Command::new(bin)
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--cwd")
+        .arg(&work_dir)
+        .args([
+            "wrap",
+            "--",
+            "sh",
+            "-c",
+            "echo 'boom assertion' >&2; exit 2",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(fail.status.code(), Some(2));
+
+    // 2. Wrapped passing command using same binary invalidates failure cache & records recovery.
+    let pass = Command::new(bin)
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--cwd")
+        .arg(&work_dir)
+        .args(["wrap", "--", "sh", "-c", "echo 'all green'"])
+        .output()
+        .unwrap();
+    assert!(pass.status.success());
+
+    let recall = Command::new(bin)
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--cwd")
+        .arg(&work_dir)
+        .args(["recall", "boom assertion", "--json"])
+        .output()
+        .unwrap();
+    assert!(recall.status.success());
+    let rec_json: Value = serde_json::from_slice(&recall.stdout).unwrap();
+    assert_ne!(rec_json["hits"].as_array().unwrap().len(), 0);
+}

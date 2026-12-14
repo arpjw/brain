@@ -1,6 +1,7 @@
 mod integrations;
+mod ui;
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -17,7 +18,7 @@ use brain_retrieval::{
     ContextRequest, HybridSearchOptions, SearchQuery, analyze_consolidation, assemble_context,
     search_memories, search_memories_hybrid,
 };
-use brain_store::{BrainStore, ExportFormat, export_memories, import_memories};
+use brain_store::{BrainStore, ExportFormat, export_memories, import_memories, install_git_hooks};
 use chrono::Utc;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
@@ -316,6 +317,54 @@ enum Commands {
         #[command(subcommand)]
         action: CacheAction,
     },
+    /// Detect memories whose referenced evidence files changed or were deleted in Git.
+    Stale {
+        #[arg(long)]
+        scope: Option<String>,
+        /// Automatically mark stale memories as Disputed and invalidate matching L0 cache entries.
+        #[arg(long)]
+        mark_disputed: bool,
+    },
+    /// Install non-destructive Git hooks (post-commit / post-checkout) for staleness & team sync.
+    Hooks {
+        #[command(subcommand)]
+        action: HooksAction,
+    },
+    /// Explain why a file exists by joining decisions, negative knowledge, L2 events, and git log.
+    Blame {
+        file: String,
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Sync shareable repository memories via merge-friendly `.brain/team.jsonl`.
+    Team {
+        #[command(subcommand)]
+        action: TeamAction,
+    },
+    /// Wrap a shell command to auto-capture negative knowledge on failure and recovery on success.
+    Wrap {
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// Closed-loop "replay & verify" consolidation: fork, optimize, replay probes, and promote only if recall holds.
+    Replay {
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = 168)]
+        working_ttl_hours: u64,
+        /// Apply verified consolidation to the live store.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Launch the local-only web inspector on 127.0.0.1.
+    Ui {
+        #[arg(long, default_value_t = 7878)]
+        port: u16,
+        #[arg(long)]
+        scope: Option<String>,
+    },
     /// Run the Model Context Protocol (MCP) server over stdio.
     Mcp {
         #[arg(long)]
@@ -412,6 +461,25 @@ enum CacheAction {
         #[arg(long)]
         scope: Option<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum HooksAction {
+    /// Install post-commit and post-checkout hooks into .git/hooks without clobbering existing hooks.
+    Install {
+        #[arg(long, default_value = "brain")]
+        brain_bin: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TeamAction {
+    /// Export shareable repository memories to `.brain/team.jsonl`.
+    Push,
+    /// Idempotently import `.brain/team.jsonl` into the local store.
+    Pull,
+    /// Show local shareable vs. `.brain/team.jsonl` counts.
+    Status,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1211,6 +1279,267 @@ fn run(cli: Cli) -> Result<()> {
                     print_json(&json!({ "invalidated": changed, "key": key }))?;
                 }
             }
+        }
+        Commands::Stale {
+            scope,
+            mark_disputed,
+        } => {
+            let mut store = open_store()?;
+            let s = resolve_scope(scope.as_deref(), false)?;
+            let rep = store.check_git_staleness(&s, &project.root_path, mark_disputed)?;
+            if cli.json {
+                print_json(&rep)?;
+            } else if !cli.quiet {
+                println!(
+                    "Checked {} memories: {} stale ({} marked disputed, {} L0 cache invalidated).",
+                    rep.memories_checked,
+                    rep.stale_count,
+                    rep.marked_disputed,
+                    rep.cache_entries_invalidated
+                );
+                for item in rep.items {
+                    println!(
+                        "  - [{}] {} ({}): {}",
+                        item.kind,
+                        item.title.as_deref().unwrap_or(item.memory_id.as_str()),
+                        item.memory_id,
+                        item.reason
+                    );
+                }
+            }
+        }
+        Commands::Hooks { action } => match action {
+            HooksAction::Install { brain_bin } => {
+                let paths = install_git_hooks(&project.root_path, &brain_bin)?;
+                if cli.json {
+                    print_json(&json!({ "installed_hooks": paths }))?;
+                } else if !cli.quiet {
+                    for p in paths {
+                        println!("Installed Git hook: {}", p.display());
+                    }
+                }
+            }
+        },
+        Commands::Blame { file, scope } => {
+            let store = open_store()?;
+            let s = resolve_scope(scope.as_deref(), false)?;
+            let rep = store.blame_file(&s, &project.root_path, &file)?;
+            if cli.json {
+                print_json(&rep)?;
+            } else {
+                println!("brain blame: {}", rep.file);
+                if !rep.decisions.is_empty() {
+                    println!("\nDecisions ({}):", rep.decisions.len());
+                    for d in &rep.decisions {
+                        println!(
+                            "  - {}: {}",
+                            d.title.as_deref().unwrap_or(d.id.as_str()),
+                            d.content
+                        );
+                    }
+                }
+                if !rep.negative_knowledge.is_empty() {
+                    println!(
+                        "\nNegative knowledge / prior failures ({}):",
+                        rep.negative_knowledge.len()
+                    );
+                    for n in &rep.negative_knowledge {
+                        println!(
+                            "  - {}: {}",
+                            n.title.as_deref().unwrap_or(n.id.as_str()),
+                            n.content
+                        );
+                    }
+                }
+                if !rep.recent_commits.is_empty() {
+                    println!("\nRecent Git commits ({}):", rep.recent_commits.len());
+                    for c in &rep.recent_commits {
+                        let linked = if c.linked_memory_ids.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [brain memories: {}]", c.linked_memory_ids.len())
+                        };
+                        println!(
+                            "  - {} ({}) {}{}",
+                            &c.commit[..c.commit.len().min(8)],
+                            c.author,
+                            c.subject,
+                            linked
+                        );
+                    }
+                }
+            }
+        }
+        Commands::Team { action } => {
+            let mut store = open_store()?;
+            let repo_scope = project.repository_scope();
+            let rep = match action {
+                TeamAction::Push => store.team_push(&repo_scope, &project.root_path)?,
+                TeamAction::Pull => store.team_pull(&repo_scope, &project.root_path)?,
+                TeamAction::Status => store.team_status(&repo_scope, &project.root_path)?,
+            };
+            if cli.json {
+                print_json(&rep)?;
+            } else if !cli.quiet {
+                println!(
+                    "Team file: {} (local shareable: {}, file records: {}, synced: {}, skipped: {})",
+                    rep.file_path.display(),
+                    rep.local_shareable_count,
+                    rep.file_record_count,
+                    rep.exported_or_imported,
+                    rep.skipped
+                );
+            }
+        }
+        Commands::Wrap { scope, command } => {
+            let mut store = open_store()?;
+            let s = resolve_scope(scope.as_deref(), false)?;
+            let cmd_str = command.join(" ");
+            let started = std::time::Instant::now();
+            let output = std::process::Command::new(&command[0])
+                .args(&command[1..])
+                .current_dir(&cwd)
+                .output()?;
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let exit_code = output.status.code().unwrap_or(-1);
+
+            let _ = io::stdout().write_all(&output.stdout);
+            let _ = io::stderr().write_all(&output.stderr);
+
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let tail: String = combined
+                .chars()
+                .rev()
+                .take(2000)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let clean_tail = brain_core::redact_text(tail.trim()).redacted;
+
+            let _ = store.ingest_event(IngestEventRequest {
+                kind: EventKind::TestExecuted,
+                source: AgentIdentity::new("brain-wrap"),
+                session_id: None,
+                scope: s.clone(),
+                idempotency_key: None,
+                timestamp: Some(Utc::now()),
+                payload: json!({
+                    "command": cmd_str,
+                    "exit_code": exit_code,
+                    "elapsed_ms": elapsed_ms,
+                    "passed": exit_code == 0,
+                    "output_tail": clean_tail,
+                }),
+            })?;
+
+            let cache_key = format!(
+                "failed_cmd.{}",
+                command[0]
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() { c } else { '_' })
+                    .collect::<String>()
+            );
+
+            if exit_code != 0 {
+                let first_err = clean_tail
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("non-zero exit");
+                let _ = store.remember(CreateMemoryRequest {
+                    kind: MemoryKind::Negative,
+                    scope: s.clone(),
+                    title: Some(format!("Command failed: {cmd_str}")),
+                    content: format!(
+                        "Command `{cmd_str}` exited with code {exit_code} ({elapsed_ms}ms). Last output: {first_err}"
+                    ),
+                    status: None,
+                    provenance: Provenance {
+                        source_kind: SourceKind::ToolObserved,
+                        agent: Some(AgentIdentity::new("brain-wrap")),
+                        session_id: None,
+                        event_id: None,
+                        repository_id: s.repository_id().cloned(),
+                        commit: project.head_commit.clone(),
+                        recorded_at: Utc::now(),
+                    },
+                    evidence: Vec::new(),
+                    tags: vec!["auto-captured".into(), "command-failure".into()],
+                    importance: Importance::Normal,
+                    confidence: None,
+                    valid_from: None,
+                    valid_until: None,
+                    supersedes: None,
+                })?;
+                let _ = store.hot_cache_set(
+                    &s,
+                    &cache_key,
+                    &format!("`{cmd_str}` failed (exit {exit_code}): {first_err}"),
+                    Vec::new(),
+                );
+                std::process::exit(exit_code);
+            } else if store.hot_cache_invalidate(&s, &cache_key, None)? {
+                let _ = store.remember(CreateMemoryRequest {
+                    kind: MemoryKind::Procedural,
+                    scope: s.clone(),
+                    title: Some(format!("Command recovered: {cmd_str}")),
+                    content: format!(
+                        "Previously failing command `{cmd_str}` now passes (exit 0 in {elapsed_ms}ms)."
+                    ),
+                    status: None,
+                    provenance: Provenance {
+                        source_kind: SourceKind::ToolObserved,
+                        agent: Some(AgentIdentity::new("brain-wrap")),
+                        session_id: None,
+                        event_id: None,
+                        repository_id: s.repository_id().cloned(),
+                        commit: project.head_commit.clone(),
+                        recorded_at: Utc::now(),
+                    },
+                    evidence: Vec::new(),
+                    tags: vec!["auto-captured".into(), "command-recovery".into()],
+                    importance: Importance::Normal,
+                    confidence: None,
+                    valid_from: None,
+                    valid_until: None,
+                    supersedes: None,
+                })?;
+            }
+        }
+        Commands::Replay {
+            scope,
+            working_ttl_hours,
+            apply,
+        } => {
+            let mut store = open_store()?;
+            let s = resolve_scope(scope.as_deref(), false)?;
+            let rep = store.replay_consolidation(&s, working_ttl_hours, apply)?;
+            if cli.json {
+                print_json(&rep)?;
+            } else if !cli.quiet {
+                println!(
+                    "Replay ({} probes): baseline={} candidate={} | L0 promotions={} L1 episodes={} expired={} | promoted={} applied={}",
+                    rep.queries_replayed,
+                    rep.baseline_hits,
+                    rep.candidate_hits,
+                    rep.zero_hop_cache_promotions,
+                    rep.episodes_indexed,
+                    rep.stale_expired,
+                    rep.promoted,
+                    rep.applied
+                );
+                println!("Rationale: {}", rep.rationale);
+            }
+        }
+        Commands::Ui { port, scope } => {
+            let store = open_store()?;
+            let s = resolve_scope(scope.as_deref(), false)?;
+            ui::serve_ui(&store, &s, port)?;
         }
         Commands::Export {
             format,

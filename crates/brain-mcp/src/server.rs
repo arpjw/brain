@@ -217,6 +217,7 @@ impl McpServer {
             "brain_sessions_list" => self.tool_sessions_list(&args),
             "brain_cache" => self.tool_cache(&args),
             "brain_event_note" => self.tool_event_note(&args),
+            "brain_blame" => self.tool_blame(&args),
             other => Err(BrainError::NotFound(format!("unknown tool '{other}'"))),
         };
 
@@ -830,6 +831,21 @@ impl McpServer {
                 "unsupported event_note action '{other}'"
             ))),
         }
+    }
+    fn tool_blame(&self, args: &Value) -> Result<Value> {
+        let file = args
+            .get("file")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrainError::Validation("missing 'file'".into()))?;
+        let root = self
+            .config
+            .project
+            .as_ref()
+            .map_or_else(|| std::path::Path::new("."), |p| p.root_path.as_path());
+        let report = self
+            .store
+            .blame_file(&self.config.authorized_scope, root, file)?;
+        serde_json::to_value(report).map_err(|e| BrainError::Serialization(e.to_string()))
     }
 }
 
