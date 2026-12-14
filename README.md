@@ -2,98 +2,88 @@
 
 **Agents are interchangeable. Their accumulated knowledge should not be.**
 
-`brain` is a Rust-native, local-first, cross-agent persistent memory runtime. It gives coding and research agents — regardless of model, harness, or session — a shared, strictly scoped, provenance-tracked SQLite memory substrate accessible over CLI and MCP (stdio JSON-RPC 2.0).
+`brain` is a Rust-native, local-first, cross-agent persistent memory runtime. It gives coding and research agents — regardless of model, harness, or session — a shared, strictly scoped, provenance-tracked SQLite memory substrate accessible over CLI, MCP (stdio JSON-RPC 2.0), local Unix daemon, and Rust/Python/TypeScript SDKs.
 
 ## Core Properties
 
-- **Local-first & offline by default**: Single embedded SQLite database (WAL mode, FTS5, foreign keys, `BEGIN IMMEDIATE` write transactions, versioned migrations). Zero telemetry, zero hidden network calls, zero mandatory LLM or embedding providers.
+- **Local-first & offline by default**: Single embedded SQLite database (WAL mode, FTS5, foreign keys, `BEGIN IMMEDIATE` write transactions, schema v3 migrations). Zero telemetry, zero hidden network calls, zero mandatory LLM or embedding providers.
 - **Typed memory ontology**: `semantic`, `episodic`, `procedural`, `decision`, `working`, `preference`, and `negative` (failed attempts / dead ends).
-- **Epistemic lifecycle & provenance**: Explicit states (`proposed`, `active`, `verified`, `disputed`, `superseded`, `retracted`, `expired`), immutable revision history with optimistic concurrency control, supersession links, contradiction tracking, and heuristic confidence explicitly separated from calibrated probability.
-- **Hard hierarchical scope isolation**: `Global -> Workspace -> Repository -> Branch/Worktree -> Task -> Session`, with Git-aware repository/worktree identity. Scope predicates are enforced in SQL before FTS5 ranking and double-checked in Rust.
-- **Defense-in-depth security**: Deterministic pre-persistence secret redaction (PEM keys, OpenAI/Anthropic/GitHub/AWS/Stripe/Slack tokens, JWTs, Bearer headers, credentialed URLs), prompt-injection heuristic indicators, `<brain_memory_data trust="untrusted">` output framing, and strict repository-relative evidence path validation.
-- **Cross-agent continuity**: First-class task checkpoints, structured agent-to-agent handoffs, bounded token-budgeted context assembly, and JSON/JSONL/Markdown export & scope-validated import.
+- **Three-tier hierarchy (L0 / L1 / L2)**:
+  - **L0 (`hot_cache`)**: zero-hop materialized key/value entries with event-sequence provenance and invalidation.
+  - **L1 (`session_episodes`, `event_notes`, `memories`)**: compact pointers and typed summaries injected into bounded context.
+  - **L2 (`events` + `events_fts`)**: append-only log of normalized recorded events searchable via FTS5, verbatim window reads, and a bounded read-only SQL sandbox.
+- **Hard hierarchical scope isolation**: `Global -> Workspace -> Repository -> Branch/Worktree -> Task -> Session`, with Git-aware repository/worktree identity. Scope predicates are enforced in SQL before ranking and re-checked in Rust.
+- **Defense-in-depth security**: Deterministic pre-persistence secret redaction, prompt-injection heuristic indicators, `<brain_memory_data trust="untrusted">` output framing, strict repository-relative evidence paths, and SQLite `AuthAction` authorizer + progress/wall-time/byte limits on agent-written SQL.
+- **Developer workflow tools**: `brain stale` + Git hooks (`brain hooks install`), `brain blame <file>`, `brain wrap -- <cmd>` auto-capture of failures & recoveries, `.brain/team.jsonl` sync (`brain team`), closed-loop consolidation (`brain replay`), and localhost inspector (`brain ui`).
 
 ## Workspace Architecture
 
-```text
-brain-core  ->  brain-store  ->  brain-retrieval  ->  brain-mcp / brain-cli
-                                                            ^
-                                                        brainbench
-```
-
-| Crate | Role |
+| Crate / Path | Role |
 |---|---|
-| `crates/brain-core` | Pure domain ontology, scope hierarchy, state transitions, validation, secret redaction, Git project identity, config |
-| `crates/brain-store` | Bundled SQLite WAL + FTS5 persistence, versioned migrations, revisions, checkpoints, handoffs, events, import/export |
-| `crates/brain-retrieval` | Safe FTS5 query sanitization, hard-scoped multi-signal ranking, bounded context assembly |
-| `crates/brain-mcp` | Direct stdio JSON-RPC 2.0 MCP server with 10 typed tools and 2 resources |
-| `crates/brain-cli` | `brain` binary with human/JSON CLI, lifecycle event ingestion, harness config generators, and `brain mcp` |
-| `benchmarks/brainbench` | Deterministic offline evaluation & latency benchmark suite |
+| `crates/brain-core` | Pure domain ontology, scope hierarchy, state machine, validation, secret redaction, Git project identity |
+| `crates/brain-store` | Bundled SQLite WAL + FTS5 persistence, migrations, revisions, checkpoints, handoffs, L0/L1/L2 event log, devtools |
+| `crates/brain-embeddings` | Deterministic offline lexical/subword feature-hashing embedder (`local-hash-v1-d{dims}`) + SQLite vector storage |
+| `crates/brain-retrieval` | Safe FTS5 search, hybrid RRF + deterministic link expansion, bounded context assembly with clamping & omission pointers |
+| `crates/brain-daemon` | Optional owner-only (`0600`) Unix socket daemon with 1 MiB frame limits and 5s timeouts |
+| `crates/brain-sdk` | Ergonomic Rust library facade (+ Python/TypeScript wrappers in `sdks/`) |
+| `crates/brain-mcp` | Direct stdio JSON-RPC 2.0 MCP server (18 typed tools, 2 resources) |
+| `crates/brain-cli` | `brain` binary: human/JSON CLI, hook ingestion, safe JSON/TOML `connect`/`disconnect`, `ui`, `wrap`, `mcp` |
+| `benchmarks/brainbench` | Deterministic offline categorized evaluation & latency benchmark suite |
 
 ## Quick Start
 
 ```bash
-# Build release binary
-cargo build --release --bin brain
+# Install locally from source
+cargo install --path crates/brain-cli --locked
 
-# Initialize local database
-./target/release/brain init
+# Initialize local database and verify health
+brain init
+brain doctor
 
-# Store a decision
-./target/release/brain remember \
+# Store a decision (content is positional)
+brain remember \
   --kind decision \
   --title "SQLite WAL storage" \
-  --content "Use bundled SQLite with WAL mode and FTS5 for local-first persistence." \
+  "Use bundled SQLite with WAL mode and FTS5 for local-first persistence." \
   --importance critical
 
 # Recall in a fresh process
-./target/release/brain recall "SQLite WAL"
+brain recall "SQLite WAL"
 
 # Create a checkpoint and assemble bounded context for the next agent
-./target/release/brain checkpoint \
+brain checkpoint \
   --objective "Finish storage layer" \
   --completed "Added SQLite WAL + FTS5 migrations" \
   --remaining "Wire MCP server" \
   --next-action "Run brain mcp"
 
-./target/release/brain context --task "Continue storage layer" --budget 1500
-
-# Run diagnostics
-./target/release/brain doctor
+brain context --task "Continue storage layer" --budget 1500
 
 # Run the MCP server over stdio
-./target/release/brain mcp --harness codex
+brain mcp --harness codex
 ```
 
-## Harness Integrations
+## Harness Compatibility Matrix
 
-Generate isolated configuration snippets without mutating global user configs:
-
-```bash
-brain integrations
-brain connect codex
-brain connect claude-code
-brain connect cursor
-brain connect opencode
-```
-
-| Harness | MCP Config | Lifecycle Hooks | Notes |
+| Harness | Status | MCP Registration | Automatic Invocation |
 |---|---|---|---|
-| Codex | Config generated & MCP stdio verified locally | Manual `AGENTS.md` instructions | Live Codex CLI testing pending |
-| Claude Code | Config generated & MCP stdio verified locally | `SessionStart` / `Stop` hook ingestion implemented | Live Claude Code testing pending |
-| Cursor | Config generated & MCP stdio verified locally | Planned | Live Cursor testing pending |
-| OpenCode | Config generated & MCP stdio verified locally | Planned | Live OpenCode testing pending |
-| T3 Code | Architecture proposal (`docs/integrations/t3code.md`) | Planned | No upstream fork |
+| **Codex** (`codex-cli 0.170.0`) | **Live verified** (macOS arm64) | `codex mcp add brain -- /path/to/brain mcp --harness codex` (`~/.codex/config.toml`) | Verified via `~/.codex/AGENTS.md` (auto-called `brain_context`, `brain_remember`, `brain_checkpoint`, `brain_handoff`) |
+| **Antigravity** (`agy 1.5.12`) | **Live verified** (macOS arm64) | `agy mcp add brain -- /path/to/brain mcp --harness antigravity` (`~/.gemini/config/mcp_config.json`) | Verified via `~/.gemini/GEMINI.md` (auto-recalled Codex decision, negative knowledge, checkpoint & handoff with zero manual prompt) |
+| **Claude Code** | Config generated & MCP stdio verified | `brain connect claude-code` (`.mcp.json` + `.claude/settings.json` hooks) | `SessionStart` / `Stop` hook ingestion implemented; live CLI run pending |
+| **Cursor / OpenCode / Grok Build** | Config generated & MCP stdio verified | `brain connect <harness>` (non-destructive JSON merge + `.brain.bak`) | Live client runs pending |
+| **T3 Code** | Architecture proposal | `docs/integrations/t3code.md` | Planned |
 
-## Measured Local Performance (`brainbench`)
+See [Onboarding Guide](docs/guides/onboarding.md) for daily multi-project usage.
 
-Measured with `cargo run --release --bin brainbench` (5/5 scenarios passing, 0 scope violations, 0 stale memory exposures):
+## Measured Performance (`brainbench`)
 
-| Memories | Insert / item | Search p50 | Search p95 | Context Assembly p95 |
-|---:|---:|---:|---:|---:|
-| 100 | 0.17 ms | 0.21 ms | 0.27 ms | 0.85 ms |
-| 1,000 | 0.20 ms | 0.62 ms | 0.75 ms | 3.17 ms |
-| 10,000 | 0.23 ms | 6.55 ms | 9.86 ms | 26.28 ms |
+Deterministic offline retrieval/security/latency suite (`cargo run --release --bin brainbench`, Linux `x86_64` release build, **9/9 categorized scenarios passed**, **0 scope violations**, **0 stale memory exposures**; measures retrieval/storage behavior, not live LLM downstream task accuracy):
+
+| Memories | DB Size | Insert / item | Search p50 | Search p95 | Search p99 | Context p95 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 312 KiB | 0.33 ms | 0.20 ms | 0.37 ms | 4.74 ms | 1.88 ms |
+| 1,000 | 1.60 MiB | 0.18 ms | 0.63 ms | 0.74 ms | 0.99 ms | 4.63 ms |
+| 10,000 | 14.8 MiB | 0.22 ms | 7.16 ms | 7.66 ms | 8.37 ms | 30.76 ms |
 
 ## Verification
 
@@ -108,11 +98,12 @@ cargo run --release --bin brainbench
 
 ## Documentation
 
+- [Onboarding Guide](docs/guides/onboarding.md)
 - [Architecture Overview](docs/architecture/overview.md)
-- [Competitive Landscape](docs/architecture/competitive-landscape.md)
+- [Bitter-Lesson Three-Tier Hierarchy](docs/architecture/bitter-lesson-hierarchy.md)
+- [Phase II Hardening Tracker](docs/development/phase2-tracker.md)
 - [Threat Model](docs/security/threat-model.md)
 - [Security Policy](SECURITY.md)
-- [ADRs](docs/adr/)
 - [Integration Guides](docs/integrations/)
 
 ## License
