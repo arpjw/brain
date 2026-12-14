@@ -56,7 +56,7 @@ struct Cli {
     quiet: bool,
 
     #[command(subcommand)]
-    command: Commands,
+    command: Box<Commands>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -504,7 +504,16 @@ fn main() -> ExitCode {
         .init();
 
     let cli = Cli::parse();
-    match run(cli) {
+    // Windows defaults to a 1 MiB main-thread stack, which unoptimized debug builds
+    // of a large CLI dispatch can exceed; run on an 8 MiB thread to match Unix.
+    let outcome = std::thread::Builder::new()
+        .name("brain-main".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || run(cli))
+        .expect("failed to spawn main worker thread")
+        .join()
+        .expect("main worker thread panicked");
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err}");
@@ -540,7 +549,7 @@ fn run(cli: Cli) -> Result<()> {
         }
     };
 
-    match cli.command {
+    match *cli.command {
         Commands::Init => {
             let store = open_store()?;
             store.upsert_project(&project)?;
