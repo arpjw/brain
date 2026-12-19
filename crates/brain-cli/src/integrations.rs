@@ -189,10 +189,10 @@ pub fn generate_config_snippet(
 /// - Creates a `<target>.brain.bak` backup before modifying an existing file.
 /// - Idempotent across repeated invocations.
 pub fn write_config_file(target: &Path, content: &str) -> Result<()> {
-    if let Some(parent) = target.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
 
     if target.exists() {
@@ -206,33 +206,30 @@ pub fn write_config_file(target: &Path, content: &str) -> Result<()> {
         if let (Ok(mut base), Ok(incoming)) = (
             serde_json::from_str::<Value>(&existing),
             serde_json::from_str::<Value>(content),
-        ) {
-            if merge_json_mcp_entry(&mut base, &incoming) {
-                let merged = serde_json::to_string_pretty(&base)
-                    .map_err(|e| BrainError::Serialization(e.to_string()))?;
-                std::fs::write(target, format!("{merged}\n"))?;
-                return Ok(());
-            }
+        ) && merge_json_mcp_entry(&mut base, &incoming)
+        {
+            let merged = serde_json::to_string_pretty(&base)
+                .map_err(|e| BrainError::Serialization(e.to_string()))?;
+            std::fs::write(target, format!("{merged}\n"))?;
+            return Ok(());
         }
 
         // Try TOML non-destructive merge for Codex (`[mcp_servers.brain]`).
         if let (Ok(mut base_tbl), Ok(inc_tbl)) = (
             existing.parse::<toml::Table>(),
             content.parse::<toml::Table>(),
-        ) {
-            if let Some(inc_servers) = inc_tbl.get("mcp_servers").and_then(toml::Value::as_table) {
-                if let Some(brain_val) = inc_servers.get("brain") {
-                    let servers = base_tbl
-                        .entry("mcp_servers".to_string())
-                        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-                    if let Some(tbl) = servers.as_table_mut() {
-                        tbl.insert("brain".to_string(), brain_val.clone());
-                        let rendered = toml::to_string_pretty(&base_tbl)
-                            .map_err(|e| BrainError::Serialization(e.to_string()))?;
-                        std::fs::write(target, rendered)?;
-                        return Ok(());
-                    }
-                }
+        ) && let Some(inc_servers) = inc_tbl.get("mcp_servers").and_then(toml::Value::as_table)
+            && let Some(brain_val) = inc_servers.get("brain")
+        {
+            let servers = base_tbl
+                .entry("mcp_servers".to_string())
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            if let Some(tbl) = servers.as_table_mut() {
+                tbl.insert("brain".to_string(), brain_val.clone());
+                let rendered = toml::to_string_pretty(&base_tbl)
+                    .map_err(|e| BrainError::Serialization(e.to_string()))?;
+                std::fs::write(target, rendered)?;
+                return Ok(());
             }
         }
     }
@@ -250,15 +247,15 @@ fn merge_json_mcp_entry(base: &mut Value, incoming: &Value) -> bool {
     };
     let mut merged = false;
     for section in ["mcpServers", "mcp"] {
-        if let Some(inc_sec) = inc_obj.get(section).and_then(Value::as_object) {
-            if let Some(brain_val) = inc_sec.get("brain") {
-                let target_sec = base_obj
-                    .entry(section.to_string())
-                    .or_insert_with(|| Value::Object(serde_json::Map::new()));
-                if let Some(t_obj) = target_sec.as_object_mut() {
-                    t_obj.insert("brain".to_string(), brain_val.clone());
-                    merged = true;
-                }
+        if let Some(inc_sec) = inc_obj.get(section).and_then(Value::as_object)
+            && let Some(brain_val) = inc_sec.get("brain")
+        {
+            let target_sec = base_obj
+                .entry(section.to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Some(t_obj) = target_sec.as_object_mut() {
+                t_obj.insert("brain".to_string(), brain_val.clone());
+                merged = true;
             }
         }
     }

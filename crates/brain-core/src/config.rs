@@ -130,10 +130,10 @@ impl BrainConfig {
             Self::default()
         };
 
-        if let Some(env_dir) = std::env::var_os("BRAIN_DATA_DIR") {
-            if !env_dir.is_empty() {
-                cfg.storage.data_dir = Some(PathBuf::from(env_dir));
-            }
+        if let Some(env_dir) = std::env::var_os("BRAIN_DATA_DIR")
+            && !env_dir.is_empty()
+        {
+            cfg.storage.data_dir = Some(PathBuf::from(env_dir));
         }
         if let Some(cli_dir) = data_dir_override {
             cfg.storage.data_dir = Some(cli_dir.to_path_buf());

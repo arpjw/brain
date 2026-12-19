@@ -328,10 +328,10 @@ fn validated_request<'a>(
         } else {
             None
         };
-        if let Some(slot) = slot {
-            if slot.replace(value).is_some() {
-                return Err(400);
-            }
+        if let Some(slot) = slot
+            && slot.replace(value).is_some()
+        {
+            return Err(400);
         }
         if name.eq_ignore_ascii_case("sec-fetch-site") && !matches!(value, "same-origin" | "none") {
             return Err(403);
@@ -342,10 +342,10 @@ fn validated_request<'a>(
     if host != Some(authority) {
         return Err(403);
     }
-    if let Some(origin) = origin {
-        if origin != format!("http://{authority}") {
-            return Err(403);
-        }
+    if let Some(origin) = origin
+        && origin != format!("http://{authority}")
+    {
+        return Err(403);
     }
     // Cross-origin browser forms cannot send this non-simple header, and CORS
     // preflight requests are rejected. Local CLI callers can use it too.
@@ -422,10 +422,10 @@ fn handle_connection(
 
 fn query_param(query: &str, name: &str) -> Option<String> {
     for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if k == name {
-                return Some(percent_decode(v));
-            }
+        if let Some((k, v)) = pair.split_once('=')
+            && k == name
+        {
+            return Some(percent_decode(v));
         }
     }
     None
@@ -437,12 +437,12 @@ fn percent_decode(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(val) = u8::from_str_radix(hex, 16)
+            {
+                out.push(val);
+                i += 3;
+                continue;
             }
         } else if bytes[i] == b'+' {
             out.push(b' ');

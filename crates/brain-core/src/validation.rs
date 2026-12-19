@@ -91,12 +91,12 @@ pub fn validate_evidence_ref(ev: &EvidenceRef) -> Result<()> {
             }
         }
     }
-    if let Some(summary) = &ev.summary {
-        if summary.len() > 512 {
-            return Err(BrainError::Validation(
-                "evidence summary exceeds 512 bytes".into(),
-            ));
-        }
+    if let Some(summary) = &ev.summary
+        && summary.len() > 512
+    {
+        return Err(BrainError::Validation(
+            "evidence summary exceeds 512 bytes".into(),
+        ));
     }
     Ok(())
 }
@@ -114,12 +114,12 @@ pub fn validate_create_memory(req: &CreateMemoryRequest) -> Result<()> {
             "memory content exceeds maximum size of {MAX_CONTENT_BYTES} bytes"
         )));
     }
-    if let Some(title) = &req.title {
-        if title.len() > MAX_TITLE_BYTES {
-            return Err(BrainError::Validation(format!(
-                "memory title exceeds maximum size of {MAX_TITLE_BYTES} bytes"
-            )));
-        }
+    if let Some(title) = &req.title
+        && title.len() > MAX_TITLE_BYTES
+    {
+        return Err(BrainError::Validation(format!(
+            "memory title exceeds maximum size of {MAX_TITLE_BYTES} bytes"
+        )));
     }
     if req.evidence.len() > MAX_EVIDENCE_REFS {
         return Err(BrainError::Validation(format!(
@@ -131,12 +131,12 @@ pub fn validate_create_memory(req: &CreateMemoryRequest) -> Result<()> {
         validate_evidence_ref(ev)?;
     }
     validate_tags(&req.tags)?;
-    if let (Some(from), Some(until)) = (req.valid_from, req.valid_until) {
-        if until < from {
-            return Err(BrainError::Validation(
-                "valid_until cannot be earlier than valid_from".into(),
-            ));
-        }
+    if let (Some(from), Some(until)) = (req.valid_from, req.valid_until)
+        && until < from
+    {
+        return Err(BrainError::Validation(
+            "valid_until cannot be earlier than valid_from".into(),
+        ));
     }
     Ok(())
 }
@@ -154,12 +154,12 @@ pub fn validate_revise_memory(req: &ReviseMemoryRequest) -> Result<()> {
             )));
         }
     }
-    if let Some(title) = &req.title {
-        if title.len() > MAX_TITLE_BYTES {
-            return Err(BrainError::Validation(format!(
-                "revised memory title exceeds maximum size of {MAX_TITLE_BYTES} bytes"
-            )));
-        }
+    if let Some(title) = &req.title
+        && title.len() > MAX_TITLE_BYTES
+    {
+        return Err(BrainError::Validation(format!(
+            "revised memory title exceeds maximum size of {MAX_TITLE_BYTES} bytes"
+        )));
     }
     if let Some(tags) = &req.tags {
         validate_tags(tags)?;

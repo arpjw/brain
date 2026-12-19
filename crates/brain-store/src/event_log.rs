@@ -425,7 +425,7 @@ impl BrainStore {
         validate_scope(authorized_scope)?;
         validate_readonly_sql(sql)?;
 
-        let sandbox = Connection::open_in_memory()
+        let mut sandbox = Connection::open_in_memory()
             .map_err(|e| BrainError::Storage(format!("failed to open SQL sandbox: {e}")))?;
         sandbox
             .execute_batch(
