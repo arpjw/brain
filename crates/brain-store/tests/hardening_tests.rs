@@ -259,3 +259,11 @@ proptest! {
         prop_assert_eq!(second.extracted_memories.len(), 0);
     }
 }
+
+#[test]
+fn bundled_sqlite_meets_security_patch_floor() {
+    assert!(
+        rusqlite::version_number() >= 3_054_000,
+        "bundled SQLite must include the fix for RUSTSEC-2026-0459"
+    );
+}

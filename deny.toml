@@ -8,6 +8,9 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
+# Informational maintenance advisory only; keep persisted timestamp compatibility
+# for v0.1.0 and migrate to a maintained library in a separately tested change.
+ignore = [{ id = "RUSTSEC-2026-0543", reason = "chrono maintenance advisory; migration tracked in https://github.com/arpjw/brain/issues/7 to preserve timestamp compatibility" }]
 
 [licenses]
 version = 2

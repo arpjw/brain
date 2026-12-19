@@ -44,7 +44,7 @@ Repository identity is derived from Git; branches and worktrees have distinct sc
 
 ## Install
 
-Build from source with a recent stable Rust toolchain, or use a platform archive from [GitHub Releases](https://github.com/arpjw/brain/releases) when available. Each release archive includes `brain`, its license and dependency notices; a separate `SHA256SUMS` download verifies the archives. Compare the downloaded archive's SHA-256 with the published checksum, extract it, and place the executable on your `PATH`.
+Build from source with Rust 1.89 or newer (recent stable recommended), or use a platform archive from [GitHub Releases](https://github.com/arpjw/brain/releases) when available. Each release archive includes `brain`, its license and dependency notices; a separate `SHA256SUMS` download verifies the archives. Compare the downloaded archive's SHA-256 with the published checksum, extract it, and place the executable on your `PATH`.
 
 Supported release targets: Apple Silicon macOS, x86-64 Linux, and x86-64 Windows.
 
@@ -133,7 +133,7 @@ Team export is opt-in; review the JSONL before committing or sharing it. The Uni
 
 `brainbench` measures storage and retrieval correctness, scope isolation, supersession and latency. It is deterministic and offline, not an evaluation of downstream LLM task accuracy.
 
-Recorded on macOS arm64 (Apple Silicon, Rust 1.99.0, release build): **9/9 scenarios passed**, with zero detected scope violations or stale-memory exposures. [Raw result](benchmarks/results/v0.1.0-macos-arm64.json). Timings are machine-specific.
+Recorded on macOS arm64 (Apple Silicon, Rust 1.99.0, release build before the final SQLite dependency refresh): **9/9 scenarios passed**, with zero detected scope violations or stale-memory exposures. [Raw result](benchmarks/results/v0.1.0-macos-arm64.json). Timings are machine-specific.
 
 | Memories | Database | Insert / item | Search p50 | Search p95 | Search p99 | Context p95 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

@@ -17,6 +17,6 @@
 - Cross-platform CI, cross-process acceptance tests, scoped retrieval/security regressions and reproducible offline BrainBench.
 - SHA-256-checked archives for macOS arm64, Linux x86-64 and Windows x86-64, including project and dependency notices.
 - Browser inspector validates local request authority and origin, requires a non-simple mutation header, bounds HTTP request heads and disallows inline event handlers.
-- Dependency advisory and license-policy checks in CI.
+- Dependency advisory and license-policy checks in CI; bundled SQLite upgraded to the patched 3.54.1 release. The chrono maintenance advisory is tracked in issue #7; the existing timestamp format is retained for this release.
 
 See [README.md](README.md) for quickstart and limitations.
