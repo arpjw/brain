@@ -40,7 +40,7 @@
 
 1. **Embedded mode (Implemented):** Rust callers import `brain-core`, `brain-store`, and `brain-retrieval` directly without spawning a daemon.
 2. **Standalone mode (Implemented):** `brain` CLI and `brain mcp` open the local SQLite database directly in WAL mode with busy timeouts for safe concurrent access.
-3. **Daemon mode (Planned — Milestone 9):** Deferred until background consolidation or shared embedding inference justifies a persistent IPC process.
+3. **Daemon mode (implemented on Unix):** Optional local Unix-domain-socket JSON-RPC with background retention sweeps and bounded IPC. The CLI and MCP server can also open SQLite directly; Windows uses standalone mode.
 
 ## Scope inheritance model
 

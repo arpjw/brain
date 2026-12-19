@@ -7,12 +7,25 @@ on:
   pull_request:
     paths:
       - ".github/workflows/release.yml"
+      - ".github/workflows/dependency-audit.yml"
+      - "scripts/dependency-notices.py"
+      - "deny.toml"
   workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: "Optional version tag to stage as a draft prerelease (main only)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
+  dependency-audit:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/dependency-audit.yml
+
   build-release:
     strategy:
       fail-fast: false
@@ -36,9 +49,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Run tests
         run: cargo test --workspace --locked --target "${{ matrix.target }}"
       - name: Build release binary
@@ -52,13 +70,39 @@ jobs:
           mkdir -p dist package
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" package/
           cp LICENSE package/
+          cargo metadata --locked --format-version 1 --filter-platform "${{ matrix.target }}" | python scripts/dependency-notices.py package/THIRD_PARTY_LICENSES.txt
       - name: Package Unix archive
         if: matrix.archive == 'tar.gz'
-        run: tar -czf "dist/brain-${{ matrix.target }}.tar.gz" -C package "${{ matrix.bin }}" LICENSE
+        run: tar -czf "dist/brain-${{ matrix.target }}.tar.gz" -C package "${{ matrix.bin }}" LICENSE THIRD_PARTY_LICENSES.txt
       - name: Package Windows archive
         if: matrix.archive == 'zip'
         shell: pwsh
         run: Compress-Archive -Path package/* -DestinationPath "dist/brain-${{ matrix.target }}.zip"
+      - name: Extract Unix archive
+        if: matrix.archive == 'tar.gz'
+        run: |
+          mkdir smoke
+          tar -xzf "dist/brain-${{ matrix.target }}.tar.gz" -C smoke
+      - name: Extract Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: Expand-Archive -Path "dist/brain-${{ matrix.target }}.zip" -DestinationPath smoke
+      - name: Smoke test extracted archive in a fresh project
+        run: |
+          test -s smoke/LICENSE
+          test -s smoke/THIRD_PARTY_LICENSES.txt
+          bin="$(pwd)/smoke/${{ matrix.bin }}"
+          mkdir smoke/project smoke/data
+          git -C smoke/project init -q
+          BRAIN_DATA_DIR="$(python -c 'from pathlib import Path; print(Path("smoke/data").resolve())')"
+          BRAIN_CONFIG="$(python -c 'from pathlib import Path; print(Path("smoke/config.toml").resolve())')"
+          export BRAIN_DATA_DIR BRAIN_CONFIG
+          cd smoke/project
+          "$bin" --version
+          "$bin" init
+          "$bin" doctor
+          "$bin" remember --kind decision "Use SQLite for the release smoke test."
+          "$bin" recall SQLite | grep SQLite
       - uses: actions/upload-artifact@v4
         with:
           name: brain-${{ matrix.target }}
@@ -66,13 +110,21 @@ jobs:
           if-no-files-found: error
 
   stage-release:
-    # Pull requests and manual runs produce test artifacts only.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build-release
+    # PRs and dispatches without a tag produce test artifacts only.
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.draft_tag != '')
+    needs: [build-release, dependency-audit]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
           pattern: brain-*
@@ -90,7 +142,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.draft_tag || github.ref_name }}
         run: |
-          gh release create "$TAG" dist/* --title "brain $TAG" \
-            --verify-tag --generate-notes --draft --prerelease
+          version="$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          test "$TAG" = "v$version"
+          if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            echo "Release already exists; leaving its assets and visibility unchanged."
+            exit 0
+          fi
+          flags=(--title "brain $TAG" --draft --prerelease)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            flags+=(--verify-tag)
+          else
+            # A manual candidate targets this exact verified commit.
+            if gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>/dev/null; then
+              echo "Tag already exists; stage it via the tag workflow instead." >&2
+              exit 1
+            fi
+            flags+=(--target "$GITHUB_SHA")
+          fi
+          if [[ -f "docs/releases/$TAG.md" ]]; then
+            flags+=(--notes-file "docs/releases/$TAG.md")
+          else
+            flags+=(--generate-notes)
+          fi
+          gh release create "$TAG" dist/* "${flags[@]}"

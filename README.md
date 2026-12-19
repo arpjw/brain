@@ -44,7 +44,9 @@ Repository identity is derived from Git; branches and worktrees have distinct sc
 
 ## Install
 
-Install from source with a stable Rust toolchain. Prebuilt binaries are not yet published.
+Build from source with a recent stable Rust toolchain, or use a platform archive from [GitHub Releases](https://github.com/arpjw/brain/releases) when available. Each release archive includes `brain`, its license and dependency notices; a separate `SHA256SUMS` download verifies the archives. Compare the downloaded archive's SHA-256 with the published checksum, extract it, and place the executable on your `PATH`.
+
+Supported release targets: Apple Silicon macOS, x86-64 Linux, and x86-64 Windows.
 
 ```sh
 git clone https://github.com/arpjw/brain.git
@@ -67,7 +69,7 @@ codex mcp add brain -- "$(which brain)" mcp --harness codex
 agy mcp add brain -- "$(which brain)" mcp --harness antigravity
 ```
 
-Use the absolute binary path. Registration exposes the tools but does not guarantee that a model invokes them. Add the recall/checkpoint instructions from the appropriate integration guide to your agent's instruction file.
+Use the absolute binary path. The example is for POSIX-compatible shells; on Windows pass the full path to `brain.exe`. Registration exposes the tools but does not guarantee that a model invokes them. Add the recall/checkpoint instructions from the appropriate integration guide to your agent's instruction file.
 
 | Harness | Integration | Verification |
 | --- | --- | --- |
@@ -125,19 +127,19 @@ brain team push            # Export shareable repo-level memory to .brain/team.j
 brain team pull            # Import from the team file
 ```
 
-Team export is opt-in; review the JSONL before committing or sharing it. The Unix daemon and [Rust](crates/brain-sdk/), [Python](sdks/python/) and [TypeScript](sdks/typescript/) SDKs are available for custom integrations.
+Team export is opt-in; review the JSONL before committing or sharing it. The Unix daemon and [Rust SDK](crates/brain-sdk/) are available for custom integrations. [Python](sdks/python/) and [TypeScript](sdks/typescript/) clients are source previews; neither is published to a package registry.
 
 ## Evaluation
 
 `brainbench` measures storage and retrieval correctness, scope isolation, supersession and latency. It is deterministic and offline, not an evaluation of downstream LLM task accuracy.
 
-Recorded on Linux x86-64 (8 vCPUs, Rust 1.100.1, release build): 9/9 scenarios passed with zero detected scope violations or stale-memory exposures in this run.
+Recorded on macOS arm64 (Apple Silicon, Rust 1.99.0, release build): **9/9 scenarios passed**, with zero detected scope violations or stale-memory exposures. [Raw result](benchmarks/results/v0.1.0-macos-arm64.json). Timings are machine-specific.
 
 | Memories | Database | Insert / item | Search p50 | Search p95 | Search p99 | Context p95 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 312 KiB | 0.33 ms | 0.20 ms | 0.37 ms | 4.74 ms | 1.88 ms |
-| 1,000 | 1.60 MiB | 0.18 ms | 0.63 ms | 0.74 ms | 0.99 ms | 4.63 ms |
-| 10,000 | 14.8 MiB | 0.22 ms | 7.16 ms | 7.66 ms | 8.37 ms | 30.76 ms |
+| 100 | 312 KiB | 0.16 ms | 0.15 ms | 0.20 ms | 0.31 ms | 0.64 ms |
+| 1,000 | 1.57 MiB | 0.10 ms | 0.40 ms | 0.47 ms | 0.56 ms | 1.93 ms |
+| 10,000 | 13.78 MiB | 0.12 ms | 2.95 ms | 3.15 ms | 3.26 ms | 14.05 ms |
 
 ```sh
 cargo run --release --bin brainbench          # 100 / 1k / 10k memories
@@ -158,7 +160,8 @@ Read the [security policy](SECURITY.md) and [threat model](docs/security/threat-
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --locked
+cargo deny --locked check advisories licenses  # optional: install cargo-deny first
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the [integration guide](docs/guides/contributing-an-integration.md). Licensed under [Apache-2.0](LICENSE).
