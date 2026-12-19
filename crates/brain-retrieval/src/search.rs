@@ -357,15 +357,15 @@ fn matches_post_filters(mem: &Memory, query: &SearchQuery) -> bool {
     {
         return false;
     }
-    if let Some(since) = query.since {
-        if mem.updated_at < since {
-            return false;
-        }
+    if let Some(since) = query.since
+        && mem.updated_at < since
+    {
+        return false;
     }
-    if let Some(until) = query.until {
-        if mem.updated_at > until {
-            return false;
-        }
+    if let Some(until) = query.until
+        && mem.updated_at > until
+    {
+        return false;
     }
     true
 }

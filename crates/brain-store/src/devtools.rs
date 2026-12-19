@@ -121,13 +121,13 @@ impl BrainStore {
                 }
             }
 
-            if let Some(commit) = mem.provenance.commit.as_deref() {
-                if let Some(diff_files) = git_diff_files_since(repo_root, commit) {
-                    for rel in &ev_files {
-                        if diff_files.contains(rel) && !deleted_for_mem.contains(rel) {
-                            changed_for_mem.push(rel.clone());
-                            changed_file_set.insert(rel.clone());
-                        }
+            if let Some(commit) = mem.provenance.commit.as_deref()
+                && let Some(diff_files) = git_diff_files_since(repo_root, commit)
+            {
+                for rel in &ev_files {
+                    if diff_files.contains(rel) && !deleted_for_mem.contains(rel) {
+                        changed_for_mem.push(rel.clone());
+                        changed_file_set.insert(rel.clone());
                     }
                 }
             }
@@ -399,10 +399,10 @@ impl BrainStore {
         let baseline_memories = self.list_memories(authorized_scope, false, 200, 0)?;
         let mut probe_queries: Vec<String> = Vec::new();
         for m in baseline_memories.iter().take(15) {
-            if let Some(title) = &m.title {
-                if title.trim().len() >= 3 {
-                    probe_queries.push(title.clone());
-                }
+            if let Some(title) = &m.title
+                && title.trim().len() >= 3
+            {
+                probe_queries.push(title.clone());
             }
         }
         let desc = self.describe_events(authorized_scope)?;
@@ -435,19 +435,19 @@ impl BrainStore {
             .collect();
         let mut cache_candidates: Vec<(String, String)> = Vec::new();
         for m in &baseline_memories {
-            if matches!(m.kind, MemoryKind::Decision | MemoryKind::Negative) {
-                if let Some(title) = &m.title {
-                    let key = format!(
-                        "decision.{}",
-                        title
-                            .to_ascii_lowercase()
-                            .chars()
-                            .map(|c| if c.is_alphanumeric() { c } else { '_' })
-                            .collect::<String>()
-                    );
-                    if !existing_cache.contains(&key) && cache_candidates.len() < 5 {
-                        cache_candidates.push((key, m.content.chars().take(240).collect()));
-                    }
+            if matches!(m.kind, MemoryKind::Decision | MemoryKind::Negative)
+                && let Some(title) = &m.title
+            {
+                let key = format!(
+                    "decision.{}",
+                    title
+                        .to_ascii_lowercase()
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+                        .collect::<String>()
+                );
+                if !existing_cache.contains(&key) && cache_candidates.len() < 5 {
+                    cache_candidates.push((key, m.content.chars().take(240).collect()));
                 }
             }
         }

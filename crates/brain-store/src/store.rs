@@ -103,10 +103,10 @@ impl BrainStore {
         busy_timeout_ms: u32,
         redact_secrets: bool,
     ) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let mut conn = Connection::open(path)
             .map_err(|e| BrainError::Storage(format!("failed to open {}: {e}", path.display())))?;
@@ -341,14 +341,14 @@ impl BrainStore {
 
         let mut mem = fetch_memory_tx(&tx, req.memory_id.as_str())?;
 
-        if let Some(expected) = req.expected_revision {
-            if mem.revision != expected {
-                return Err(BrainError::RevisionConflict {
-                    id: mem.id.to_string(),
-                    expected,
-                    actual: mem.revision,
-                });
-            }
+        if let Some(expected) = req.expected_revision
+            && mem.revision != expected
+        {
+            return Err(BrainError::RevisionConflict {
+                id: mem.id.to_string(),
+                expected,
+                actual: mem.revision,
+            });
         }
 
         if let Some(target_status) = req.status {
@@ -1095,7 +1095,9 @@ impl BrainStore {
                 continue;
             }
             let vec: Vec<f32> = blob
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect();
             out.push((MemoryId::parse(id_s)?, vec));

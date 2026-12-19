@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for reporting a bug! **Please do not attach private `brain.db` files or paste API keys/credentials.**
-        For security vulnerabilities (scope leaks, credential exposure, SQL sandbox bypass), follow [SECURITY.md](../../SECURITY.md) instead.
+        For security vulnerabilities (scope leaks, credential exposure, SQL sandbox bypass), follow [SECURITY.md](https://github.com/arpjw/brain/blob/main/SECURITY.md) instead.
 
   - type: input
     id: brain_version
@@ -35,6 +35,7 @@ body:
     attributes:
       label: Installation method
       options:
+        - GitHub Release archive
         - cargo install --path crates/brain-cli
         - cargo build / cargo run
         - Other

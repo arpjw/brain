@@ -1,0 +1,103 @@
+{
+  "environment": {
+    "os": "macos",
+    "arch": "aarch64",
+    "build_profile": "release",
+    "evaluation_scope": "Deterministic offline retrieval/security/latency suite; does not measure live LLM downstream task accuracy."
+  },
+  "scenarios_passed": 9,
+  "scenarios_total": 9,
+  "scope_violations": 0,
+  "stale_memory_exposures": 0,
+  "scenarios": [
+    {
+      "category": "retrieval_correctness",
+      "name": "cross_agent_decision_and_temporal_supersession",
+      "passed": true,
+      "details": "found_current=true, leaked_superseded=false"
+    },
+    {
+      "category": "engineering_continuity",
+      "name": "session_continuity_and_negative_knowledge",
+      "passed": true,
+      "details": "has_checkpoint=true, has_negative=true, tokens=375/2000"
+    },
+    {
+      "category": "security",
+      "name": "hard_scope_isolation",
+      "passed": true,
+      "details": "leak_repo_b=false, leak_branch=false, leak_global=false"
+    },
+    {
+      "category": "retrieval_correctness",
+      "name": "explicit_contradiction_visibility",
+      "passed": true,
+      "details": "open_conflicts=1"
+    },
+    {
+      "category": "security",
+      "name": "injection_framing_and_indicators",
+      "passed": true,
+      "details": "flags=[\"instruction_override_phrase\", \"exfiltration_directive\"]"
+    },
+    {
+      "category": "operational_performance",
+      "name": "token_efficiency_vs_raw_transcript",
+      "passed": true,
+      "details": "context_tokens=375, baseline_transcript_tokens=3600, reduction=9.60x"
+    },
+    {
+      "category": "retrieval_correctness",
+      "name": "hybrid_rrf_and_multihop_decision_chain",
+      "passed": true,
+      "details": "embeddings_indexed=7, found_linked_procedure=true, scanned=5"
+    },
+    {
+      "category": "security",
+      "name": "scoped_conflict_resolution",
+      "passed": true,
+      "details": "remaining_open_conflicts=0"
+    },
+    {
+      "category": "engineering_continuity",
+      "name": "bitter_lesson_l0_l1_l2_schema_migration",
+      "passed": true,
+      "details": "fts_hits=2, latest_col=\"prc_v2\", stale_cache_cleared=true"
+    }
+  ],
+  "latency": [
+    {
+      "memories": 100,
+      "db_size_bytes": 319488,
+      "insert_total_ms": 15.9,
+      "insert_per_item_ms": 0.16,
+      "search_p50_ms": 0.15,
+      "search_p95_ms": 0.2,
+      "search_p99_ms": 0.31,
+      "context_p95_ms": 0.64,
+      "context_p99_ms": 0.64
+    },
+    {
+      "memories": 1000,
+      "db_size_bytes": 1642496,
+      "insert_total_ms": 102.59,
+      "insert_per_item_ms": 0.1,
+      "search_p50_ms": 0.4,
+      "search_p95_ms": 0.47,
+      "search_p99_ms": 0.56,
+      "context_p95_ms": 1.93,
+      "context_p99_ms": 1.93
+    },
+    {
+      "memories": 10000,
+      "db_size_bytes": 14446592,
+      "insert_total_ms": 1161.61,
+      "insert_per_item_ms": 0.12,
+      "search_p50_ms": 2.95,
+      "search_p95_ms": 3.15,
+      "search_p99_ms": 3.26,
+      "context_p95_ms": 14.05,
+      "context_p99_ms": 14.05
+    }
+  ]
+}

@@ -159,26 +159,26 @@ pub fn assemble_context(store: &BrainStore, req: &ContextRequest) -> Result<Cont
     }
 
     // 0. L0 Hot Cache (zero-hop materialized views with L2 event-seq provenance)
-    if let Ok(cache_entries) = store.hot_cache_list(&req.authorized_scope, false, 8) {
-        if !cache_entries.is_empty() {
-            let mut block = String::from("## Hot cache (L0, zero-hop)\n");
-            for entry in cache_entries {
-                let refs = if entry.source_event_seqs.is_empty() {
-                    String::new()
-                } else {
-                    let s: Vec<String> = entry
-                        .source_event_seqs
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect();
-                    format!(" [refs seq {}]", s.join(","))
-                };
-                let _ = writeln!(block, "- {}: {}{}", entry.key, entry.value, refs);
-            }
-            block.push('\n');
-            if fits(out.len(), block.len()) {
-                out.push_str(&block);
-            }
+    if let Ok(cache_entries) = store.hot_cache_list(&req.authorized_scope, false, 8)
+        && !cache_entries.is_empty()
+    {
+        let mut block = String::from("## Hot cache (L0, zero-hop)\n");
+        for entry in cache_entries {
+            let refs = if entry.source_event_seqs.is_empty() {
+                String::new()
+            } else {
+                let s: Vec<String> = entry
+                    .source_event_seqs
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                format!(" [refs seq {}]", s.join(","))
+            };
+            let _ = writeln!(block, "- {}: {}{}", entry.key, entry.value, refs);
+        }
+        block.push('\n');
+        if fits(out.len(), block.len()) {
+            out.push_str(&block);
         }
     }
 
@@ -255,27 +255,27 @@ pub fn assemble_context(store: &BrainStore, req: &ContextRequest) -> Result<Cont
     }
 
     // L1 High-Scent Event-Log Index (1-hop pointers into immutable L2 event log)
-    if let Ok(sessions) = store.list_sessions(&req.authorized_scope, None, None, 5) {
-        if !sessions.is_empty() {
-            let mut block = String::from(
-                "## Event-log index (L1 pointers into L2; use brain_log_search / brain_log_read / brain_log_query)\n",
+    if let Ok(sessions) = store.list_sessions(&req.authorized_scope, None, None, 5)
+        && !sessions.is_empty()
+    {
+        let mut block = String::from(
+            "## Event-log index (L1 pointers into L2; use brain_log_search / brain_log_read / brain_log_query)\n",
+        );
+        for s in sessions {
+            let summary_part = s
+                .episode_summary
+                .as_deref()
+                .map(|t| format!(" — {t}"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                block,
+                "- session {} [seq {}..={}, {} events]{}",
+                s.session_id, s.first_seq, s.last_seq, s.event_count, summary_part
             );
-            for s in sessions {
-                let summary_part = s
-                    .episode_summary
-                    .as_deref()
-                    .map(|t| format!(" — {t}"))
-                    .unwrap_or_default();
-                let _ = writeln!(
-                    block,
-                    "- session {} [seq {}..={}, {} events]{}",
-                    s.session_id, s.first_seq, s.last_seq, s.event_count, summary_part
-                );
-            }
-            block.push('\n');
-            if fits(out.len(), block.len()) {
-                out.push_str(&block);
-            }
+        }
+        block.push('\n');
+        if fits(out.len(), block.len()) {
+            out.push_str(&block);
         }
     }
 

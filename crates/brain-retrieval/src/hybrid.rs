@@ -134,22 +134,22 @@ pub fn search_memories_hybrid(
                     if !visited.insert(neighbor.clone()) {
                         continue;
                     }
-                    if let Ok(mem) = store.get_memory_scoped(&neighbor, &query.authorized_scope) {
-                        if matches_filters(&mem, query) {
-                            by_id.insert(
-                                neighbor,
-                                SearchHit {
-                                    memory: mem,
-                                    score: 0.35,
-                                    lexical_score: 0.0,
-                                    recency_score: 0.5,
-                                    importance_score: 0.6,
-                                    evidence_score: 0.5,
-                                    scope_score: 0.6,
-                                },
-                            );
-                            added += 1;
-                        }
+                    if let Ok(mem) = store.get_memory_scoped(&neighbor, &query.authorized_scope)
+                        && matches_filters(&mem, query)
+                    {
+                        by_id.insert(
+                            neighbor,
+                            SearchHit {
+                                memory: mem,
+                                score: 0.35,
+                                lexical_score: 0.0,
+                                recency_score: 0.5,
+                                importance_score: 0.6,
+                                evidence_score: 0.5,
+                                scope_score: 0.6,
+                            },
+                        );
+                        added += 1;
                     }
                 }
             }
@@ -218,15 +218,15 @@ fn matches_filters(mem: &Memory, query: &SearchQuery) -> bool {
     {
         return false;
     }
-    if let Some(since) = query.since {
-        if mem.updated_at < since {
-            return false;
-        }
+    if let Some(since) = query.since
+        && mem.updated_at < since
+    {
+        return false;
     }
-    if let Some(until) = query.until {
-        if mem.updated_at > until {
-            return false;
-        }
+    if let Some(until) = query.until
+        && mem.updated_at > until
+    {
+        return false;
     }
     true
 }

@@ -23,12 +23,13 @@ See [docs/security/threat-model.md](docs/security/threat-model.md) for the full 
   - **Event privacy purge (`purge_event_scoped`):** Scope-authorized removal of an L2 event cascades to `events_fts`, `event_notes`, and invalidates referencing `hot_cache` entries.
   - **SQLite physical erasure limits:** SQLite row deletion and `VACUUM` cannot guarantee physical disk erasure across SQLite WAL frames, OS page caches, SSD wear leveling, or filesystem snapshots.
 - **SQL sandbox & daemon bounds:** Agent-written L2 SQL runs in an ephemeral scope-filtered in-memory SQLite connection with an `AuthAction` authorizer, SQLite resource limits, VM progress handler, 250 ms wall-time cutoff, and 256 KiB output / 16 KiB cell caps. Local Unix daemon IPC enforces `0600` socket permissions, 1 MiB frame limits, and 5-second read/write timeouts.
+- **Local inspector:** HTTP requests must match the listening loopback authority; foreign browser origins and cross-site requests are rejected. Mutations require a non-simple request header; responses use a restrictive CSP and are not cached. Request headers are capped at 16 KiB with finite I/O deadlines. This is not authentication for arbitrary local OS processes.
 
 ## Reporting a vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities, and never attach private memory databases (`brain.db`) or real credentials to bug reports.
 
-- **While the repository is private:** report security issues directly to the repository owner (`arpjw`) with reproduction steps and affected crate/command details.
-- **Before making the repository public:** enable **GitHub Private Vulnerability Reporting** in repository Settings → Security → Code security so reporters can submit advisories privately without exposing details publicly.
+- Use [GitHub private vulnerability reporting](https://github.com/arpjw/brain/security/advisories/new) when available.
+- If private reporting is unavailable, request a private contact channel from the [maintainer](https://github.com/arpjw) without revealing vulnerability details in a public issue.
 
 We aim to acknowledge reports promptly, reproduce and fix confirmed issues on `main`, and coordinate disclosure before publishing details.
