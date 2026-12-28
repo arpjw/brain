@@ -8,7 +8,7 @@
 3. **Repository:** Untrusted or semi-trusted code checkout; may contain malicious comments, files, or commit messages.
 4. **Workspace:** Logical grouping of repositories.
 5. **Memory source:** Origin of a memory (`user_declared`, `tool_observed`, `agent_inferred`, `imported`, `hook_ingested`).
-6. **External model provider:** Disabled by default (`allow_network = false`).
+6. **External model provider:** Never contacted; `brain` makes no network requests.
 
 **Explicit OS limitation:** `brain` cannot isolate mutually malicious applications running under the same unrestricted OS user account. Any process running as the same OS user can read or modify the SQLite file directly unless the OS provides sandboxing.
 

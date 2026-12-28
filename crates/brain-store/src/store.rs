@@ -112,8 +112,9 @@ impl BrainStore {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            create_private_dir(parent)?;
         }
+        restrict_database_files(path)?;
         let mut conn = Connection::open(path)
             .map_err(|e| BrainError::Storage(format!("failed to open {}: {e}", path.display())))?;
         configure_connection(&mut conn, busy_timeout_ms, true)?;
@@ -1896,6 +1897,54 @@ impl BrainStore {
 }
 
 const MEMORY_COLUMNS: &str = "id, schema_version, kind, scope_json, title, content, content_hash, status, provenance_json, evidence_json, tags_json, importance, confidence_json, redaction_count, suspicious_flags_json, created_at, updated_at, valid_from, valid_until, revision, supersedes, superseded_by";
+
+/// Create `dir` readable only by the current user. An existing directory is left as it is.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Make the database readable only by the current user, including files from older versions.
+///
+/// Creating the file up front leaves no moment at which SQLite's more open default applies, and
+/// SQLite gives new WAL and shared-memory files the same permissions as the database.
+#[cfg(unix)]
+fn restrict_database_files(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    // `create_new` matters: opening and closing an existing database would drop the POSIX locks
+    // held by any other SQLite connection in this process.
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        if let Ok(meta) = std::fs::metadata(&name)
+            && meta.permissions().mode() & 0o077 != 0
+        {
+            // Fails only for files owned by someone else, whose permissions are theirs to set.
+            let _ = std::fs::set_permissions(&name, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn restrict_database_files(_path: &Path) -> std::io::Result<()> {
+    // Windows user-profile directories are already private to the user.
+    Ok(())
+}
 
 fn configure_connection(
     conn: &mut Connection,

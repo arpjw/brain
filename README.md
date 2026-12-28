@@ -148,6 +148,16 @@ cargo run --release --bin brainbench          # 100 / 1k / 10k memories
 cargo run --release --bin brainbench -- --large # includes 50k
 ```
 
+### Retrieval quality
+
+Ranking is the weakest part of `brain` today. On a small, deliberately hard test, lexical, hash-embedding, hybrid and link-expanded search all returned only 1 in 6 of the relevant memories in their top five results (**Recall@5 of 0.167**).
+
+The test has six queries, each with two relevant memories and 12 distractors that contain the exact query text, so it penalizes search that relies on matching words. Six synthetic queries are too few to predict real-world results, and the local hash embeddings are lexical features, not a learned semantic model. See the [method](benchmarks/article-evaluation/METHODOLOGY.md), [limitations](benchmarks/article-evaluation/LIMITATIONS.md) and [results](benchmarks/results/article-20261224T231309Z/SUMMARY.md).
+
+```sh
+cargo run --release --bin article_eval -- quality
+```
+
 ## Security and limitations
 
 - Default database: `~/Library/Application Support/ai.brain.brain/brain.db` (macOS) or `~/.local/share/brain/brain.db` (Linux). No telemetry or outbound network calls by default.

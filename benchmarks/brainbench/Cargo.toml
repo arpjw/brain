@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+default-run = "brainbench"
 description = "Deterministic cross-agent memory evaluation and latency benchmark suite for brain."
 
 [[bin]]

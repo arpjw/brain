@@ -1,4 +1,4 @@
-# Cursor, OpenCode, Grok Build, and Antigravity
+# Cursor and OpenCode
 
 ## Cursor
 - **Status:** MCP stdio configuration verified (`brain connect cursor`).
@@ -9,5 +9,6 @@
 - **Status:** MCP stdio configuration verified (`brain connect opencode`).
 - Place the generated `mcp.brain` local entry into `opencode.json`.
 
-## Grok Build & Antigravity
-- **Status:** Planned. Any harness supporting standard MCP stdio (`2024-11-05` or `2025-03-26`) can connect immediately using `brain mcp --harness <name>`.
+## Other harnesses
+
+See the [Codex](codex.md), [Antigravity](antigravity.md), [Claude Code](claude-code.md) and [Grok Build](grok-build.md) guides. Any harness supporting standard MCP stdio (`2024-11-05` or `2025-03-26`) can use `brain mcp --harness <name>`.

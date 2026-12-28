@@ -19,11 +19,11 @@ pub fn compatibility_matrix() -> Vec<IntegrationInfo> {
     vec![
         IntegrationInfo {
             harness: "codex",
-            mcp_status: "config_implemented",
+            mcp_status: "live_verified",
             lifecycle_hooks_status: "manual_instructions",
             config_format: "TOML ([mcp_servers.brain])",
             default_config_path: ".codex/config.toml or ~/.codex/config.toml",
-            notes: "Stdio MCP server verified locally (`brain mcp --harness codex`); live Codex CLI testing pending.",
+            notes: "Live verified with the Codex CLI on macOS arm64.",
         },
         IntegrationInfo {
             harness: "claude-code",
@@ -59,19 +59,19 @@ pub fn compatibility_matrix() -> Vec<IntegrationInfo> {
         },
         IntegrationInfo {
             harness: "antigravity",
-            mcp_status: "config_implemented",
-            lifecycle_hooks_status: "planned",
+            mcp_status: "live_verified",
+            lifecycle_hooks_status: "manual_instructions",
             config_format: "JSON (standard mcpServers)",
-            default_config_path: ".antigravity/mcp.json",
-            notes: "Generic stdio MCP config generated (`brain connect antigravity`); live Antigravity testing pending.",
+            default_config_path: "~/.gemini/config/mcp_config.json",
+            notes: "Live verified with Antigravity on macOS arm64.",
         },
         IntegrationInfo {
             harness: "t3code",
-            mcp_status: "sidecar_config",
+            mcp_status: "proposal",
             lifecycle_hooks_status: "planned",
-            config_format: "JSON sidecar manifest (see docs/integrations/t3code-adapter.md)",
+            config_format: "JSON sidecar manifest (see docs/integrations/t3code.md)",
             default_config_path: ".t3code/brain-sidecar.json",
-            notes: "Sidecar MCP/CLI adapter config generated; no upstream fork required.",
+            notes: "Generates a proposed sidecar manifest; T3 Code does not read it yet.",
         },
     ]
 }
@@ -245,16 +245,17 @@ pub fn write_config_file(target: &Path, content: &str) -> Result<()> {
         ))
     })??;
     if merged != existing {
-        write_backup(target, &existing)?;
+        write_backup(target)?;
         std::fs::write(target, merged)?;
     }
     Ok(())
 }
 
-fn write_backup(target: &Path, content: &str) -> Result<()> {
+fn write_backup(target: &Path) -> Result<()> {
     let mut bak = target.as_os_str().to_os_string();
     bak.push(".brain.bak");
-    std::fs::write(std::path::PathBuf::from(bak), content)?;
+    // A copy keeps the original's permissions; these files can hold credentials.
+    std::fs::copy(target, bak)?;
     Ok(())
 }
 
@@ -400,7 +401,7 @@ pub fn disconnect_json_config(target: &Path) -> Result<bool> {
         }
         removed |= remove_claude_hooks(&mut val);
         if removed {
-            write_backup(target, &raw)?;
+            write_backup(target)?;
             std::fs::write(target, pretty(&val)?)?;
         }
         return Ok(removed);
@@ -413,7 +414,7 @@ pub fn disconnect_json_config(target: &Path) -> Result<bool> {
             .and_then(toml::Value::as_table_mut)
             .is_some_and(|s| s.remove("brain").is_some());
         if removed {
-            write_backup(target, &raw)?;
+            write_backup(target)?;
             let rendered = toml::to_string_pretty(&tbl)
                 .map_err(|e| BrainError::Serialization(e.to_string()))?;
             std::fs::write(target, rendered)?;

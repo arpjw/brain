@@ -248,7 +248,7 @@ fn memories_follow_a_project_through_git_init_first_commit_and_new_remote() {
         &dir,
         &["remote", "set-url", "origin", "git@example.com:o/two.git"],
     );
-    assert!(env.recall(&dir, &["charlie"]).is_empty());
+    assert_eq!(env.recall(&dir, &["charlie"]).len(), 0);
     let out = env.output(&dir, &["init"]);
     let notes = String::from_utf8(out.stderr).unwrap();
     let old = notes
@@ -257,6 +257,16 @@ fn memories_follow_a_project_through_git_init_first_commit_and_new_remote() {
         .unwrap();
     env.run(&dir, &["adopt", old]);
     assert_eq!(env.recall(&dir, &["charlie"]).len(), 1);
+}
+
+#[test]
+fn unknown_config_keys_are_rejected() {
+    let env = Env::new();
+    let dir = env.repo("proj");
+    let config = env.path("config.toml");
+    std::fs::write(&config, "[storage]\nbusy_timout_ms = 3\n").unwrap();
+    let err = env.fails(&dir, &["--config", config.to_str().unwrap(), "status"]);
+    assert!(err.contains("busy_timout_ms"), "{err}");
 }
 
 #[test]
@@ -274,7 +284,7 @@ fn separate_projects_are_not_merged_by_identity_reconciliation() {
         &two,
         &["remote", "set-url", "origin", "git@example.com:o/two.git"],
     );
-    assert!(env.recall(&two, &["private"]).is_empty());
+    assert_eq!(env.recall(&two, &["private"]).len(), 0);
     assert_eq!(env.recall(&one, &["private"]).len(), 1);
 }
 
@@ -333,10 +343,10 @@ fn mcp_memories_are_repository_wide_and_the_server_follows_branches() {
         &["--scope", "branch", "--kind", "working", "stranded scratch"],
     );
     git(&dir, &["checkout", "-q", "main"]);
-    assert!(env.recall(&dir, &["stranded"]).is_empty());
+    assert_eq!(env.recall(&dir, &["stranded"]).len(), 0);
     let dry = env.json(&dir, &["promote", "--branch", "feature", "--dry-run"]);
     assert_eq!(dry["promoted"].as_array().unwrap().len(), 1);
-    assert!(env.recall(&dir, &["stranded"]).is_empty());
+    assert_eq!(env.recall(&dir, &["stranded"]).len(), 0);
     env.run(&dir, &["promote", "--branch", "feature"]);
     assert_eq!(env.recall(&dir, &["stranded"]).len(), 1);
 }
@@ -480,8 +490,8 @@ fn passed_deadlines_hide_memories_without_a_sweep() {
     let dir = env.repo("proj");
     env.remember(&dir, &["freeze until friday"]);
     env.sql("UPDATE memories SET valid_until = '2020-01-01T00:00:00+00:00'");
-    assert!(env.recall(&dir, &["freeze"]).is_empty());
-    assert!(env.recall(&dir, &["freeze", "--hybrid"]).is_empty());
+    assert_eq!(env.recall(&dir, &["freeze"]).len(), 0);
+    assert_eq!(env.recall(&dir, &["freeze", "--hybrid"]).len(), 0);
     assert!(!env.run(&dir, &["context"]).contains("freeze"));
     assert_eq!(
         env.recall(&dir, &["freeze", "--include-historical"]).len(),
@@ -562,6 +572,74 @@ fn claude_hooks_record_every_turn_with_its_session() {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn stored_data_is_private_to_the_user() {
+        let env = Env::new();
+        let dir = env.repo("proj");
+        // A running server keeps the WAL and shared-memory files on disk.
+        let mut mcp = Mcp::start(&env, &dir);
+        mcp.call("brain_remember", &json!({"content": "x"}))
+            .unwrap();
+        let data = env.path("data");
+        let files = ["brain.db", "brain.db-wal", "brain.db-shm"].map(|f| data.join(f));
+        assert_eq!(mode(&data), 0o700);
+        for file in &files {
+            assert_eq!(mode(file), 0o600, "{}", file.display());
+        }
+
+        // Files left readable by older versions are tightened on open. A directory the user
+        // chose is not ours to change once it exists.
+        set_mode(&data, 0o755);
+        for file in &files {
+            set_mode(file, 0o644);
+        }
+        env.run(&dir, &["status"]);
+        for file in &files {
+            assert_eq!(mode(file), 0o600, "{}", file.display());
+        }
+        assert_eq!(mode(&data), 0o755);
+
+        // The default directory belongs to brain, so it is tightened too.
+        let home = env.path("home");
+        let in_home = |args: &[&str]| {
+            let out = env
+                .command(&dir, args)
+                .env("HOME", &home)
+                .env_remove("XDG_DATA_HOME")
+                .env_remove("BRAIN_DATA_DIR")
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        };
+        std::fs::create_dir(&home).unwrap();
+        let init = in_home(&["--json", "init"]);
+        let default = Path::new(init["database_path"].as_str().unwrap())
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        assert!(default.starts_with(&home));
+        set_mode(&default, 0o755);
+        in_home(&["--json", "status"]);
+        assert_eq!(mode(&default), 0o700);
+
+        // Config backups keep the original's permissions.
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "token = \"t\"\n").unwrap();
+        set_mode(&config, 0o600);
+        env.run(&dir, &["connect", "codex", "--output", "config.toml"]);
+        assert_eq!(mode(&dir.join("config.toml.brain.bak")), 0o600);
+    }
 
     #[test]
     fn wrap_matches_the_exact_command_and_is_transparent() {
@@ -663,8 +741,7 @@ mod unix {
         std::fs::write(&fake, "#!/bin/sh\necho \"$@\" >> ours\n").unwrap();
         git(&dir, &["add", "."]);
         for path in [&fake, &hooks.join("post-commit")] {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            set_mode(path, 0o755);
         }
         env.run(
             &dir,

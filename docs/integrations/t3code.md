@@ -12,4 +12,4 @@ Because multi-agent orchestrators like T3 Code coordinate multiple underlying co
 2. **Thread lifecycle event consumer:** T3 Code emits normalized events (`session.started`, `task.updated`, `checkpoint.created`, `handoff.created`) to `brain ingest --format normalized`.
 3. **Cross-agent handoff backend:** When a user switches a thread from one provider/harness to another, T3 Code queries `brain context --budget 4000` to inject structured decisions, negative knowledge, and the active checkpoint without forwarding full transcripts.
 
-No upstream pull request or fork has been created.
+`brain connect t3code` prints a draft sidecar manifest for this design. T3 Code does not read it yet, and no upstream pull request or fork has been created.

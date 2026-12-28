@@ -22,6 +22,9 @@
 - `brain team push` merges instead of overwriting, and `brain team pull` works from forks.
 - Kind, tag, status and date filters apply before the result cap, and passed deadlines hide a memory without a sweep.
 - Claude Code hooks record every turn and tool call with its session ID.
+- Database files and new data directories are private to the current user, and older ones are tightened when opened.
+- Removed configuration settings that had no effect; unknown keys are now an error.
+- Added a CI job for the minimum supported Rust version, and corrected outdated integration statuses.
 
 ### Integrations
 - Live-verified Codex and Antigravity setup on macOS arm64; other harnesses have the verification status documented in the README.

@@ -25,7 +25,7 @@ brain-core (domain types, validation, scope hierarchy, secret redaction, git ide
 
 ## Core invariants
 
-1. Works without network access by default (`allow_network = false`, `telemetry = false`).
+1. Works without network access and has no telemetry.
 2. Works without a language model or external database (bundled SQLite with WAL + FTS5).
 3. Scope isolation is enforced as a hard SQL/filter constraint before ranking; unauthorized scopes never leak.
 4. Every durable memory carries explicit `Provenance`.

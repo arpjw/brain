@@ -14,6 +14,7 @@ See [docs/security/threat-model.md](docs/security/threat-model.md) for the full 
 
 - **Local-first by default:** No telemetry, analytics, outbound network requests, or remote sync.
 - **Hard scope isolation:** Queries specify an authorized scope; repository and branch boundaries are enforced in SQL before retrieval ranking and re-checked in Rust. Revisions, supersession, retraction, conflicts and agent- or CLI-triggered sweeps are checked against the same scope; only the daemon and `brain sweep --all` maintain the whole database. This is an application-level isolation boundary, not an OS sandbox between processes running under the same unrestricted OS user.
+- **File permissions:** On macOS and Linux the database files are readable only by their owner (`0600`), and data directories `brain` creates are `0700`. Files from older versions are tightened when opened.
 - **Secret redaction:** Deterministic pattern-based redaction runs before persistence for common credential formats (API keys, private keys, JWTs, bearer tokens, credentialed URLs). Pattern-based redaction is defense-in-depth and cannot guarantee catching every novel secret format.
 - **Untrusted-data framing:** Retrieved memories and checkpoints are explicitly delimited in `<brain_memory_data trust="untrusted">` as data, not privileged instructions. `brain` never executes remembered commands or grants permissions.
 - **Trust levels:** MCP clients cannot mark a memory `verified` or rewrite one that is. Memories imported with `brain team pull` are always `proposed`, whatever the file claims.

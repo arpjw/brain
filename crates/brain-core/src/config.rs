@@ -7,6 +7,7 @@ use crate::error::{BrainError, Result};
 
 /// Top-level `brain` configuration (TOML-backed, zero-config defaults).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct BrainConfig {
     #[serde(default)]
     pub storage: StorageConfig,
@@ -14,13 +15,10 @@ pub struct BrainConfig {
     pub retrieval: RetrievalConfig,
     #[serde(default)]
     pub privacy: PrivacyConfig,
-    #[serde(default)]
-    pub embeddings: EmbeddingsConfig,
-    #[serde(default)]
-    pub daemon: DaemonConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StorageConfig {
     #[serde(default)]
     pub data_dir: Option<PathBuf>,
@@ -38,9 +36,8 @@ impl Default for StorageConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetrievalConfig {
-    #[serde(default = "default_limit")]
-    pub default_limit: usize,
     #[serde(default = "default_context_budget")]
     pub default_context_budget: usize,
 }
@@ -48,20 +45,14 @@ pub struct RetrievalConfig {
 impl Default for RetrievalConfig {
     fn default() -> Self {
         Self {
-            default_limit: default_limit(),
             default_context_budget: default_context_budget(),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrivacyConfig {
-    #[serde(default)]
-    pub telemetry: bool,
-    #[serde(default)]
-    pub allow_network: bool,
-    #[serde(default)]
-    pub retain_transcripts: bool,
     #[serde(default = "default_true")]
     pub redact_secrets: bool,
 }
@@ -69,32 +60,13 @@ pub struct PrivacyConfig {
 impl Default for PrivacyConfig {
     fn default() -> Self {
         Self {
-            telemetry: false,
-            allow_network: false,
-            retain_transcripts: false,
             redact_secrets: true,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct EmbeddingsConfig {
-    #[serde(default)]
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct DaemonConfig {
-    #[serde(default)]
-    pub enabled: bool,
-}
-
 fn default_busy_timeout_ms() -> u32 {
     5000
-}
-
-fn default_limit() -> usize {
-    20
 }
 
 fn default_context_budget() -> usize {
@@ -144,11 +116,6 @@ impl BrainConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.retrieval.default_limit == 0 || self.retrieval.default_limit > 200 {
-            return Err(BrainError::Config(
-                "retrieval.default_limit must be in 1..=200".into(),
-            ));
-        }
         if self.retrieval.default_context_budget < 128 {
             return Err(BrainError::Config(
                 "retrieval.default_context_budget must be at least 128".into(),
@@ -170,6 +137,20 @@ impl BrainConfig {
             || PathBuf::from(".brain"),
             |dirs| dirs.data_local_dir().to_path_buf(),
         )
+    }
+
+    /// Tighten an existing platform default data directory so that only the current user can
+    /// open it. A directory chosen by the user is left alone.
+    pub fn secure_default_data_dir(&self) -> Result<()> {
+        #[cfg(unix)]
+        if self.storage.data_dir.is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = self.resolved_data_dir();
+            if dir.is_dir() {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        Ok(())
     }
 
     pub fn database_path(&self) -> PathBuf {

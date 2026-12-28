@@ -20,3 +20,9 @@ __pycache__/
 *.egg-info/
 sdks/typescript/dist/
 sdks/typescript/node_modules/
+# Raw benchmark samples; only each run's SUMMARY.md is kept
+benchmarks/results/*/*
+!benchmarks/results/*/SUMMARY.md
+# Local editorial notes
+benchmarks/article-evaluation/CLAIM-EVIDENCE.md
+benchmarks/article-evaluation/PUBLICATION-AUDIT.md

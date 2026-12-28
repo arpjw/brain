@@ -3,7 +3,7 @@ mod ui;
 mod wrap;
 
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use brain_core::{
@@ -562,6 +562,7 @@ fn run(cli: Cli) -> Result<()> {
     let announce_identities = matches!(*cli.command, Commands::Init | Commands::Status { .. });
 
     let open_store = || -> Result<BrainStore> {
+        cfg.secure_default_data_dir()?;
         let mut store = BrainStore::open_with_options(
             &db_path,
             cfg.storage.busy_timeout_ms,
@@ -1801,6 +1802,3 @@ fn print_json<T: serde::Serialize>(val: &T) -> Result<()> {
     println!("{text}");
     Ok(())
 }
-
-#[allow(dead_code)]
-fn _ensure_path_used(_: &Path) {}
