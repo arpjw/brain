@@ -15,7 +15,7 @@ macro_rules! define_ulid_id {
 
         impl $name {
             pub fn new() -> Self {
-                Self(format!("{}_{}", $prefix, Ulid::new()))
+                Self(format!("{}_{}", $prefix, Ulid::generate()))
             }
 
             pub fn parse(raw: impl AsRef<str>) -> Result<Self> {
