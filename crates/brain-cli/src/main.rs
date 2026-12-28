@@ -1,7 +1,8 @@
 mod integrations;
 mod ui;
+mod wrap;
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -9,7 +10,7 @@ use brain_core::{
     AgentIdentity, BrainConfig, BrainError, CheckpointId, ConflictId, ConflictStatus,
     CreateCheckpointRequest, CreateHandoffRequest, CreateMemoryRequest, EventKind, Importance,
     IngestEventRequest, MemoryId, MemoryKind, MemoryScope, MemoryStatus, ProjectIdentity,
-    Provenance, Result, ReviseMemoryRequest, SourceKind,
+    Provenance, RepositoryId, Result, ReviseMemoryRequest, SessionId, SourceKind,
 };
 use brain_daemon::{DaemonClient, DaemonConfig, run_foreground};
 use brain_embeddings::{Embedder, LocalHashEmbedder, index_memory, reindex_all};
@@ -25,7 +26,8 @@ use clap_complete::Shell;
 use serde_json::{Value, json};
 
 use crate::integrations::{
-    compatibility_matrix, disconnect_json_config, generate_config_snippet, write_config_file,
+    claude_file_content, compatibility_matrix, disconnect_json_config, generate_config_snippet,
+    is_claude, is_claude_settings, write_config_file,
 };
 
 #[derive(Debug, Parser)]
@@ -93,6 +95,9 @@ enum Commands {
         tags: Vec<String>,
         #[arg(long)]
         supersedes: Option<String>,
+        /// Repository file this memory depends on; `brain stale` flags the memory when it changes.
+        #[arg(long = "file")]
+        files: Vec<String>,
         #[arg(long, default_value = "user_declared")]
         source: String,
         #[arg(long, default_value = "cli")]
@@ -192,6 +197,8 @@ enum Commands {
     Revise {
         memory_id: String,
         #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
         content: Option<String>,
         #[arg(long)]
         title: Option<String>,
@@ -231,10 +238,29 @@ enum Commands {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Expire memories past valid_until or past the Working memory TTL.
+    /// Expire memories past valid_until or past the Working memory TTL in the current scope.
     Sweep {
+        #[arg(long)]
+        scope: Option<String>,
+        /// Sweep every project in the database.
+        #[arg(long, conflicts_with = "scope")]
+        all: bool,
         #[arg(long, default_value_t = 168)]
         working_ttl_hours: u64,
+    },
+    /// Move memories saved under another repository ID to this project (e.g. after changing remotes).
+    Adopt {
+        /// Repository ID to move, as printed by `brain init`.
+        repository_id: String,
+    },
+    /// Move lasting memories from a branch to the repository so every branch can see them.
+    Promote {
+        /// Source branch (defaults to the current one).
+        #[arg(long)]
+        branch: Option<String>,
+        /// Show how many memories would move without changing anything.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Create a directed link between two memories (e.g. 'implies', 'depends_on').
     Link {
@@ -299,7 +325,7 @@ enum Commands {
         #[arg(long)]
         brain_bin: Option<String>,
     },
-    /// Remove the brain entry from a target JSON harness configuration file.
+    /// Remove the brain entry from a target harness configuration file.
     Disconnect {
         harness: String,
         #[arg(long)]
@@ -465,7 +491,7 @@ enum CacheAction {
 
 #[derive(Debug, Subcommand)]
 enum HooksAction {
-    /// Install post-commit and post-checkout hooks into .git/hooks without clobbering existing hooks.
+    /// Install post-commit and post-checkout hooks without clobbering existing hooks.
     Install {
         #[arg(long, default_value = "brain")]
         brain_bin: String,
@@ -533,12 +559,31 @@ fn run(cli: Cli) -> Result<()> {
     let project = ProjectIdentity::detect(&cwd);
     let db_path = cfg.database_path();
 
+    let announce_identities = matches!(*cli.command, Commands::Init | Commands::Status { .. });
+
     let open_store = || -> Result<BrainStore> {
-        BrainStore::open_with_options(
+        let mut store = BrainStore::open_with_options(
             &db_path,
             cfg.storage.busy_timeout_ms,
             cfg.privacy.redact_secrets,
-        )
+        )?;
+        let reconciled = store.reconcile_project(&project)?;
+        if !cli.quiet {
+            for old in &reconciled.migrated_from {
+                eprintln!(
+                    "note: this repository's identity changed; moved its memories from {old} to {}",
+                    project.repository_id
+                );
+            }
+            if announce_identities {
+                for old in &reconciled.other_identities {
+                    eprintln!(
+                        "note: this directory was previously recorded as {old}; if it is the same project, run `brain adopt {old}`"
+                    );
+                }
+            }
+        }
+        Ok(store)
     };
 
     let resolve_scope = |spec: Option<&str>, prefer_repo: bool| -> Result<MemoryScope> {
@@ -554,7 +599,6 @@ fn run(cli: Cli) -> Result<()> {
     match *cli.command {
         Commands::Init => {
             let store = open_store()?;
-            store.upsert_project(&project)?;
             let summary = store.status_summary(Some(&project.active_scope()))?;
             if cli.json {
                 print_json(&json!({
@@ -653,11 +697,15 @@ fn run(cli: Cli) -> Result<()> {
             importance,
             tags,
             supersedes,
+            files,
             source,
             harness,
         } => {
             let mut store = open_store()?;
-            store.upsert_project(&project)?;
+            let evidence = files
+                .iter()
+                .map(|f| project.file_evidence(&cwd, f))
+                .collect::<Result<Vec<_>>>()?;
             let parsed_scope = resolve_scope(scope.as_deref(), true)?;
             let parsed_kind: MemoryKind = kind.parse()?;
             let parsed_imp: Importance = importance.parse()?;
@@ -674,21 +722,24 @@ fn run(cli: Cli) -> Result<()> {
                 recorded_at: Utc::now(),
             };
 
-            let outcome = store.remember(CreateMemoryRequest {
-                kind: parsed_kind,
-                scope: parsed_scope,
-                title,
-                content,
-                status: None,
-                provenance,
-                evidence: Vec::new(),
-                tags,
-                importance: parsed_imp,
-                confidence: None,
-                valid_from: None,
-                valid_until: None,
-                supersedes: parsed_sup,
-            })?;
+            let outcome = store.remember_authorized(
+                CreateMemoryRequest {
+                    kind: parsed_kind,
+                    scope: parsed_scope,
+                    title,
+                    content,
+                    status: None,
+                    provenance,
+                    evidence,
+                    tags,
+                    importance: parsed_imp,
+                    confidence: None,
+                    valid_from: None,
+                    valid_until: None,
+                    supersedes: parsed_sup,
+                },
+                &project.active_scope(),
+            )?;
             let _ = index_memory(&store, &LocalHashEmbedder::default(), &outcome.memory);
 
             if cli.json {
@@ -968,6 +1019,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Commands::Revise {
             memory_id,
+            scope,
             content,
             title,
             status,
@@ -980,6 +1032,7 @@ fn run(cli: Cli) -> Result<()> {
                 .as_deref()
                 .map(str::parse::<MemoryStatus>)
                 .transpose()?;
+            let _ = store.get_memory_scoped(&id, &resolve_scope(scope.as_deref(), false)?)?;
             let updated = store.revise_memory(ReviseMemoryRequest {
                 memory_id: id,
                 expected_revision,
@@ -990,6 +1043,14 @@ fn run(cli: Cli) -> Result<()> {
                 importance: None,
                 reason,
             })?;
+            // Confirming a memory means its files were re-checked at the current commit.
+            if matches!(
+                parsed_status,
+                Some(MemoryStatus::Active | MemoryStatus::Verified)
+            ) && let Some(commit) = &project.head_commit
+            {
+                store.set_provenance_commit(&updated.id, commit)?;
+            }
             if cli.json {
                 print_json(&updated)?;
             } else if !cli.quiet {
@@ -1011,9 +1072,12 @@ fn run(cli: Cli) -> Result<()> {
             let mut store = open_store()?;
             let parsed_scope = resolve_scope(scope.as_deref(), false)?;
             if let (Some(a), Some(b)) = (record_a, record_b) {
+                let (a, b) = (MemoryId::parse(a)?, MemoryId::parse(b)?);
+                store.get_memory_scoped(&a, &parsed_scope)?;
+                store.get_memory_scoped(&b, &parsed_scope)?;
                 let conflict = store.record_conflict(
-                    &MemoryId::parse(a)?,
-                    &MemoryId::parse(b)?,
+                    &a,
+                    &b,
                     description.unwrap_or_else(|| "recorded contradiction".into()),
                 )?;
                 if cli.json {
@@ -1082,9 +1146,46 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{action} memory {id}");
             }
         }
-        Commands::Sweep { working_ttl_hours } => {
+        Commands::Adopt { repository_id } => {
             let mut store = open_store()?;
-            let report = store.sweep_expired(working_ttl_hours)?;
+            let from = RepositoryId::parse(repository_id)?;
+            let moved = store.adopt_repository(&from, &project)?;
+            if cli.json {
+                print_json(&json!({ "from": from, "to": project.repository_id, "moved": moved }))?;
+            } else if !cli.quiet {
+                println!(
+                    "Moved {moved} records from {from} to {}",
+                    project.repository_id
+                );
+            }
+        }
+        Commands::Promote { branch, dry_run } => {
+            let mut store = open_store()?;
+            let branch = branch.or_else(|| project.branch.clone()).ok_or_else(|| {
+                BrainError::Validation("no current branch; pass --branch <name>".into())
+            })?;
+            let ids = store.promote_branch_memories(&project.repository_id, &branch, dry_run)?;
+            if cli.json {
+                print_json(&json!({ "branch": branch, "dry_run": dry_run, "promoted": ids }))?;
+            } else if !cli.quiet {
+                let verb = if dry_run { "Would promote" } else { "Promoted" };
+                println!("{verb} {} memories from branch '{branch}'", ids.len());
+            }
+        }
+        Commands::Sweep {
+            scope,
+            all,
+            working_ttl_hours,
+        } => {
+            let mut store = open_store()?;
+            let report = if all {
+                store.sweep_expired(working_ttl_hours)?
+            } else {
+                store.sweep_expired_scoped(
+                    &resolve_scope(scope.as_deref(), false)?,
+                    working_ttl_hours,
+                )?
+            };
             if cli.json {
                 print_json(&report)?;
             } else if !cli.quiet {
@@ -1384,6 +1485,10 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Team { action } => {
             let mut store = open_store()?;
             let repo_scope = project.repository_scope();
+            let skipped_label = match action {
+                TeamAction::Push => "kept from file",
+                _ => "skipped",
+            };
             let rep = match action {
                 TeamAction::Push => store.team_push(&repo_scope, &project.root_path)?,
                 TeamAction::Pull => store.team_pull(&repo_scope, &project.root_path)?,
@@ -1393,7 +1498,7 @@ fn run(cli: Cli) -> Result<()> {
                 print_json(&rep)?;
             } else if !cli.quiet {
                 println!(
-                    "Team file: {} (local shareable: {}, file records: {}, synced: {}, skipped: {})",
+                    "Team file: {} (local shareable: {}, file records: {}, synced: {}, {skipped_label}: {})",
                     rep.file_path.display(),
                     rep.local_shareable_count,
                     rep.file_record_count,
@@ -1403,123 +1508,17 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Commands::Wrap { scope, command } => {
-            let mut store = open_store()?;
-            let s = resolve_scope(scope.as_deref(), false)?;
-            let cmd_str = command.join(" ");
-            let started = std::time::Instant::now();
-            let output = std::process::Command::new(&command[0])
-                .args(&command[1..])
-                .current_dir(&cwd)
-                .output()?;
-            let elapsed_ms = started.elapsed().as_millis() as u64;
-            let exit_code = output.status.code().unwrap_or(-1);
-
-            let _ = io::stdout().write_all(&output.stdout);
-            let _ = io::stderr().write_all(&output.stderr);
-
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let tail: String = combined
-                .chars()
-                .rev()
-                .take(2000)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect();
-            let clean_tail = brain_core::redact_text(tail.trim()).redacted;
-
-            let _ = store.ingest_event(IngestEventRequest {
-                kind: EventKind::TestExecuted,
-                source: AgentIdentity::new("brain-wrap"),
-                session_id: None,
-                scope: s.clone(),
-                idempotency_key: None,
-                timestamp: Some(Utc::now()),
-                payload: json!({
-                    "command": cmd_str,
-                    "exit_code": exit_code,
-                    "elapsed_ms": elapsed_ms,
-                    "passed": exit_code == 0,
-                    "output_tail": clean_tail,
-                }),
-            })?;
-
-            let cache_key = format!(
-                "failed_cmd.{}",
-                command[0]
-                    .chars()
-                    .map(|c| if c.is_alphanumeric() { c } else { '_' })
-                    .collect::<String>()
-            );
-
-            if exit_code != 0 {
-                let first_err = clean_tail
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("non-zero exit");
-                let _ = store.remember(CreateMemoryRequest {
-                    kind: MemoryKind::Negative,
-                    scope: s.clone(),
-                    title: Some(format!("Command failed: {cmd_str}")),
-                    content: format!(
-                        "Command `{cmd_str}` exited with code {exit_code} ({elapsed_ms}ms). Last output: {first_err}"
-                    ),
-                    status: None,
-                    provenance: Provenance {
-                        source_kind: SourceKind::ToolObserved,
-                        agent: Some(AgentIdentity::new("brain-wrap")),
-                        session_id: None,
-                        event_id: None,
-                        repository_id: s.repository_id().cloned(),
-                        commit: project.head_commit.clone(),
-                        recorded_at: Utc::now(),
-                    },
-                    evidence: Vec::new(),
-                    tags: vec!["auto-captured".into(), "command-failure".into()],
-                    importance: Importance::Normal,
-                    confidence: None,
-                    valid_from: None,
-                    valid_until: None,
-                    supersedes: None,
-                })?;
-                let _ = store.hot_cache_set(
-                    &s,
-                    &cache_key,
-                    &format!("`{cmd_str}` failed (exit {exit_code}): {first_err}"),
-                    Vec::new(),
-                );
-                std::process::exit(exit_code);
-            } else if store.hot_cache_invalidate(&s, &cache_key, None)? {
-                let _ = store.remember(CreateMemoryRequest {
-                    kind: MemoryKind::Procedural,
-                    scope: s.clone(),
-                    title: Some(format!("Command recovered: {cmd_str}")),
-                    content: format!(
-                        "Previously failing command `{cmd_str}` now passes (exit 0 in {elapsed_ms}ms)."
-                    ),
-                    status: None,
-                    provenance: Provenance {
-                        source_kind: SourceKind::ToolObserved,
-                        agent: Some(AgentIdentity::new("brain-wrap")),
-                        session_id: None,
-                        event_id: None,
-                        repository_id: s.repository_id().cloned(),
-                        commit: project.head_commit.clone(),
-                        recorded_at: Utc::now(),
-                    },
-                    evidence: Vec::new(),
-                    tags: vec!["auto-captured".into(), "command-recovery".into()],
-                    importance: Importance::Normal,
-                    confidence: None,
-                    valid_from: None,
-                    valid_until: None,
-                    supersedes: None,
-                })?;
+            // The command always runs and its exit code always wins; memory is best effort.
+            let run = wrap::run_command(&command, &cwd)?;
+            let recorded = resolve_scope(scope.as_deref(), false).and_then(|s| {
+                let mut store = open_store()?;
+                wrap::record_run(&mut store, &s, &project, &cwd, &command, &run)
+            });
+            if let Err(err) = recorded {
+                eprintln!("brain wrap: could not record this run: {err}");
+            }
+            if run.exit_code != 0 {
+                std::process::exit(run.exit_code);
             }
         }
         Commands::Replay {
@@ -1627,7 +1626,18 @@ fn run(cli: Cli) -> Result<()> {
             let bin = brain_bin.unwrap_or_else(|| "brain".to_string());
             let snippet = generate_config_snippet(&harness, &bin, cli.data_dir.as_deref())?;
             if let Some(target) = output {
-                write_config_file(&target, &snippet)?;
+                let claude = is_claude(&harness);
+                let content = if claude {
+                    claude_file_content(&snippet, &target)?
+                } else {
+                    snippet
+                };
+                write_config_file(&target, &content)?;
+                if claude && !is_claude_settings(&target) && !cli.quiet {
+                    eprintln!(
+                        "note: for the optional lifecycle hooks, also run `brain connect claude-code --output .claude/settings.json`"
+                    );
+                }
                 if cli.json {
                     print_json(&json!({ "harness": harness, "written_to": target }))?;
                 } else if !cli.quiet {
@@ -1676,7 +1686,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Commands::Mcp { scope, harness } => {
             let store = open_store()?;
-            store.upsert_project(&project)?;
+            // An explicit --scope is a fixed boundary; otherwise follow the checked-out branch.
+            let follow = scope.is_none();
             let authorized_scope = resolve_scope(scope.as_deref(), false)?;
             let mut server = McpServer::new(
                 store,
@@ -1687,6 +1698,9 @@ fn run(cli: Cli) -> Result<()> {
                     default_context_budget: cfg.retrieval.default_context_budget,
                 },
             );
+            if follow {
+                server = server.following(cwd);
+            }
             let stdin = io::stdin();
             let stdout = io::stdout();
             server.serve_io(stdin.lock(), stdout.lock())?;
@@ -1724,7 +1738,11 @@ fn parse_ingest_payload(
             Ok(IngestEventRequest {
                 kind: kind_str.parse()?,
                 source: AgentIdentity::new(harness),
-                session_id: None,
+                session_id: val
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .map(SessionId::parse)
+                    .transpose()?,
                 scope,
                 idempotency_key: key,
                 timestamp: None,
@@ -1739,15 +1757,21 @@ fn parse_ingest_payload(
                 .unwrap_or("unknown");
             let kind = match hook_event {
                 "SessionStart" => EventKind::SessionStarted,
-                "Stop" | "SessionEnd" => EventKind::SessionEnded,
+                "SessionEnd" => EventKind::SessionEnded,
+                // Fires after every reply, not when the session ends.
+                "Stop" => EventKind::Unknown("turn.completed".into()),
                 "PostToolUse" => EventKind::ToolExecuted,
                 other => EventKind::Unknown(format!("claude_hook.{other}")),
             };
             let tool_name = val.get("tool_name").and_then(Value::as_str);
             let session_ref = val.get("session_id").and_then(Value::as_str);
+            // Only tool calls carry a unique ID. Everything else can legitimately repeat within a
+            // session, so it must not be deduplicated.
+            let tool_use_id = val.get("tool_use_id").and_then(Value::as_str);
             let key = idempotency_key.or_else(|| {
                 session_ref
-                    .map(|s| format!("claude:{hook_event}:{s}:{}", tool_name.unwrap_or("none")))
+                    .zip(tool_use_id)
+                    .map(|(s, id)| format!("claude:{hook_event}:{s}:{id}"))
             });
             // Strip any raw transcript path or verbose tool output to respect privacy defaults.
             let compact_payload = json!({
@@ -1758,7 +1782,7 @@ fn parse_ingest_payload(
             Ok(IngestEventRequest {
                 kind,
                 source: AgentIdentity::new("claude-code"),
-                session_id: None,
+                session_id: session_ref.and_then(|s| SessionId::parse(s).ok()),
                 scope,
                 idempotency_key: key,
                 timestamp: None,

@@ -6,12 +6,14 @@
 //! 4. Closed-loop "replay & verify" consolidation (`replay_consolidation`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use brain_core::{
-    BrainError, EvidenceKind, Memory, MemoryId, MemoryKind, MemoryScope, MemoryStatus, Result,
-    ReviseMemoryRequest, validate_scope,
+    BrainError, CURRENT_SCHEMA_VERSION, CreateMemoryRequest, EvidenceKind, Memory, MemoryId,
+    MemoryKind, MemoryScope, MemoryStatus, Result, ReviseMemoryRequest, SourceKind,
+    content_fingerprint, validate_scope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -284,25 +286,45 @@ impl BrainStore {
         validate_scope(repo_scope)?;
         let team_file = team_file_path(repo_root);
         let memories = self.list_memories(repo_scope, false, 2000, 0)?;
-        let mut shareable: Vec<Memory> = memories
+        let shareable: Vec<Memory> = memories
             .into_iter()
             .filter(|m| is_team_shareable(m, repo_scope))
             .collect();
 
-        // Deterministic ordering by (scope_key, content_hash, id) for minimal git diffs.
-        shareable.sort_by(|a, b| {
-            a.scope
-                .canonical_key()
-                .cmp(&b.scope.canonical_key())
-                .then_with(|| a.content_hash.cmp(&b.content_hash))
-                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
-        });
+        // Merge with the file instead of replacing it: teammates' records that were never pulled
+        // must survive. A file record is dropped only if this store revised or retired it.
+        let history = self.team_history(repo_scope)?;
+        let mut merged: BTreeMap<String, Memory> = BTreeMap::new();
+        let mut kept_from_file = 0;
+        for record in read_team_file(&team_file)? {
+            let key = team_key(record.kind, &record.content);
+            if history.retired.contains(&key) {
+                continue;
+            }
+            if !history.current.contains(&key) {
+                kept_from_file += 1;
+            }
+            merged.insert(key, record);
+        }
+        for mem in &shareable {
+            let key = team_key(mem.kind, &mem.content);
+            // Keep the existing line for unchanged content so diffs stay small; a newer local
+            // title or tag edit wins.
+            let keep_existing = merged.get(&key).is_some_and(|existing| {
+                (existing.title == mem.title && existing.tags == mem.tags)
+                    || existing.updated_at >= mem.updated_at
+            });
+            if !keep_existing {
+                merged.insert(key, mem.clone());
+            }
+        }
 
         if let Some(parent) = team_file.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        // `merged` is ordered by content key, which keeps the output deterministic.
         let mut out = String::new();
-        for m in &shareable {
+        for m in merged.values() {
             let line =
                 serde_json::to_string(m).map_err(|e| BrainError::Serialization(e.to_string()))?;
             out.push_str(&line);
@@ -313,9 +335,9 @@ impl BrainStore {
         Ok(TeamSyncReport {
             file_path: team_file,
             exported_or_imported: shareable.len(),
-            skipped: 0,
+            skipped: kept_from_file,
             local_shareable_count: shareable.len(),
-            file_record_count: shareable.len(),
+            file_record_count: merged.len(),
         })
     }
 
@@ -336,13 +358,60 @@ impl BrainStore {
                 file_record_count: 0,
             });
         }
-        let raw = std::fs::read_to_string(&team_file)?;
-        let file_lines = raw.lines().filter(|l| !l.trim().is_empty()).count();
-        let rep = import_memories(self, &raw, ExportFormat::Jsonl, repo_scope)?;
+        let records = read_team_file(&team_file)?;
+        let file_lines = records.len();
+        // Reject the whole file before writing anything if a record is not repository-level.
+        for mem in &records {
+            if !matches!(mem.scope, MemoryScope::Repository { .. }) {
+                return Err(BrainError::ScopeDenied(format!(
+                    "team file record '{}' has scope '{}'; only repository memories are shared",
+                    mem.id,
+                    mem.scope.canonical_key()
+                )));
+            }
+        }
+
+        let history = self.team_history(repo_scope)?;
+        let mut imported = 0;
+        let mut skipped = 0;
+        for mem in records {
+            // Never resurrect something this store already retracted, revised, or superseded.
+            if !mem.status.is_current()
+                || history.retired.contains(&team_key(mem.kind, &mem.content))
+            {
+                skipped += 1;
+                continue;
+            }
+            let mut provenance = mem.provenance;
+            provenance.source_kind = SourceKind::Imported;
+            provenance.repository_id = repo_scope.repository_id().cloned();
+            let outcome = self.remember(CreateMemoryRequest {
+                kind: mem.kind,
+                // The file belongs to this checkout, so forks and renamed remotes map here.
+                scope: repo_scope.clone(),
+                title: mem.title,
+                content: mem.content,
+                // Anyone who can commit can edit this file, so its trust claims do not carry over.
+                status: Some(MemoryStatus::Proposed),
+                provenance,
+                evidence: mem.evidence,
+                tags: mem.tags,
+                importance: mem.importance,
+                confidence: mem.confidence,
+                valid_from: mem.valid_from,
+                valid_until: mem.valid_until,
+                supersedes: None,
+            })?;
+            if outcome.deduplicated {
+                skipped += 1;
+            } else {
+                imported += 1;
+            }
+        }
         Ok(TeamSyncReport {
             file_path: team_file,
-            exported_or_imported: rep.imported,
-            skipped: rep.deduplicated,
+            exported_or_imported: imported,
+            skipped,
             local_shareable_count: self.count_team_shareable(repo_scope)?,
             file_record_count: file_lines,
         })
@@ -371,6 +440,37 @@ impl BrainStore {
             local_shareable_count: self.count_team_shareable(repo_scope)?,
             file_record_count: file_lines,
         })
+    }
+
+    /// Content keys known locally, split into current ones and ones no longer in use.
+    fn team_history(&self, repo_scope: &MemoryScope) -> Result<TeamHistory> {
+        let current: BTreeSet<String> = self
+            .list_memories(repo_scope, false, 100_000, 0)?
+            .iter()
+            .map(|m| team_key(m.kind, &m.content))
+            .collect();
+        let mut stmt = self
+            .connection()
+            .prepare(
+                "SELECT m.kind, r.content FROM memory_revisions r
+                 JOIN memories m ON m.id = r.memory_id
+                 WHERE m.scope_key = ?1",
+            )
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([repo_scope.canonical_key()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| BrainError::Storage(e.to_string()))?;
+        let mut retired = BTreeSet::new();
+        for row in rows {
+            let (kind, content) = row.map_err(|e| BrainError::Storage(e.to_string()))?;
+            let key = team_key(kind.parse()?, &content);
+            if !current.contains(&key) {
+                retired.insert(key);
+            }
+        }
+        Ok(TeamHistory { current, retired })
     }
 
     fn count_team_shareable(&self, repo_scope: &MemoryScope) -> Result<usize> {
@@ -522,7 +622,7 @@ impl BrainStore {
 
         let mut applied = false;
         if promoted && apply {
-            let _ = self.sweep_expired(working_ttl_hours)?;
+            let _ = self.sweep_expired_scoped(authorized_scope, working_ttl_hours)?;
             for (k, v) in &cache_candidates {
                 let _ = self.hot_cache_set(authorized_scope, k, v, Vec::new());
             }
@@ -557,52 +657,191 @@ impl BrainStore {
     }
 }
 
+const HOOK_MARKER: &str = "# brain-managed-hook";
+
 /// Install non-destructive, idempotent `post-commit` and `post-checkout` Git hooks
 /// that keep staleness and `.brain/team.jsonl` in sync automatically.
+///
+/// Honors `core.hooksPath` (including Husky) and linked worktrees. All existing hooks are checked
+/// first, so an unsupported one leaves every file untouched.
 pub fn install_git_hooks(repo_root: &Path, brain_bin: &str) -> Result<Vec<PathBuf>> {
-    let hooks_dir = repo_root.join(".git").join("hooks");
-    if !hooks_dir.exists() {
-        return Err(BrainError::Validation(format!(
-            "no .git/hooks directory found at {}",
-            repo_root.display()
-        )));
-    }
-    let marker = "# brain-managed-hook";
-    let mut installed = Vec::new();
+    let hooks_dir = git_hooks_dir(repo_root)?;
+    let bin = shell_quote(brain_bin);
+    let mut planned = Vec::new();
 
-    for (hook_name, snippet) in [
-        (
-            "post-commit",
-            format!(
-                "\n{marker}\nif command -v {brain_bin} >/dev/null 2>&1; then\n  {brain_bin} stale --mark-disputed --quiet >/dev/null 2>&1 || true\nfi\n"
-            ),
-        ),
+    for (hook_name, commands) in [
+        ("post-commit", &["stale --mark-disputed --quiet"][..]),
         (
             "post-checkout",
-            format!(
-                "\n{marker}\nif command -v {brain_bin} >/dev/null 2>&1; then\n  {brain_bin} team pull --quiet >/dev/null 2>&1 || true\n  {brain_bin} stale --mark-disputed --quiet >/dev/null 2>&1 || true\nfi\n"
-            ),
+            &["team pull --quiet", "stale --mark-disputed --quiet"][..],
         ),
     ] {
+        let mut snippet = format!("{HOOK_MARKER}\nif command -v {bin} >/dev/null 2>&1; then\n");
+        for command in commands {
+            let _ = writeln!(snippet, "  {bin} {command} >/dev/null 2>&1 || true");
+        }
+        snippet.push_str("fi\n");
+
         let path = hooks_dir.join(hook_name);
         let existing = if path.exists() {
-            std::fs::read_to_string(&path)?
+            std::fs::read_to_string(&path).map_err(|e| {
+                BrainError::Validation(format!("cannot read existing hook {}: {e}", path.display()))
+            })?
         } else {
             "#!/bin/sh\n".to_string()
         };
-        if !existing.contains(marker) {
-            let mut next = existing;
-            next.push_str(&snippet);
-            std::fs::write(&path, next)?;
+        if existing.contains(HOOK_MARKER) {
+            planned.push((path, None));
+            continue;
+        }
+        let (shebang, body) = match existing.split_once('\n') {
+            Some((first, rest)) if first.starts_with("#!") => (first.trim_end(), rest),
+            None if existing.starts_with("#!") => (existing.trim_end(), ""),
+            _ => ("#!/bin/sh", existing.as_str()),
+        };
+        if !is_posix_shell(shebang) {
+            return Err(BrainError::Validation(format!(
+                "existing hook {} is not a shell script ({shebang}); nothing was changed. Call these commands from it instead: {}",
+                path.display(),
+                commands
+                    .iter()
+                    .map(|c| format!("`{bin} {c}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        // Insert before the existing body, which may end with `exit`.
+        planned.push((path, Some(format!("{shebang}\n{snippet}{body}"))));
+    }
+
+    std::fs::create_dir_all(&hooks_dir)?;
+    let mut installed = Vec::new();
+    for (path, content) in planned {
+        if let Some(content) = content {
+            std::fs::write(&path, content)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
             }
         }
         installed.push(path);
     }
     Ok(installed)
+}
+
+/// Directory whose hooks Git runs for this repository.
+fn git_hooks_dir(repo_root: &Path) -> Result<PathBuf> {
+    let query = |args: &[&str]| -> Option<PathBuf> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo_root)
+            .arg("rev-parse")
+            .args(args)
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        (out.status.success() && !text.trim().is_empty()).then(|| repo_root.join(text.trim()))
+    };
+    let (Some(dir), Some(common)) = (
+        query(&["--git-path", "hooks"]),
+        query(&["--git-common-dir"]),
+    ) else {
+        return Err(BrainError::Validation(format!(
+            "{} is not a Git repository",
+            repo_root.display()
+        )));
+    };
+    // Husky points Git at generated wrappers in `.husky/_`; the real hooks live one level up.
+    let is_husky = dir.file_name().is_some_and(|n| n == "_")
+        && dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == ".husky");
+    let dir = if is_husky {
+        dir.parent().unwrap_or(&dir).to_path_buf()
+    } else {
+        dir
+    };
+
+    // A user- or machine-wide hooks directory would run brain in every repository.
+    let real = |p: &Path| {
+        p.ancestors()
+            .find_map(|a| {
+                let base = std::fs::canonicalize(a).ok()?;
+                Some(
+                    p.strip_prefix(a)
+                        .map_or_else(|_| base.clone(), |rest| base.join(rest)),
+                )
+            })
+            .unwrap_or_else(|| p.to_path_buf())
+    };
+    let target = real(&dir);
+    if !target.starts_with(real(repo_root)) && !target.starts_with(real(&common)) {
+        return Err(BrainError::Validation(format!(
+            "core.hooksPath points outside this repository ({}); nothing was changed. Add `brain stale --mark-disputed --quiet` to those hooks yourself if you want it everywhere",
+            dir.display()
+        )));
+    }
+    Ok(dir)
+}
+
+fn is_posix_shell(shebang: &str) -> bool {
+    shebang
+        .trim_start_matches("#!")
+        .split_whitespace()
+        .map(|word| word.rsplit('/').next().unwrap_or(word))
+        .find(|word| *word != "env" && !word.starts_with('-'))
+        .is_some_and(|shell| matches!(shell, "sh" | "bash" | "dash" | "zsh" | "ksh"))
+}
+
+/// Quote `raw` for a POSIX shell unless it is already safe.
+pub fn shell_quote(raw: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c);
+    if !raw.is_empty() && raw.chars().all(safe) {
+        raw.to_string()
+    } else {
+        format!("'{}'", raw.replace('\'', r"'\''"))
+    }
+}
+
+struct TeamHistory {
+    current: BTreeSet<String>,
+    retired: BTreeSet<String>,
+}
+
+/// Scope-independent identity of a shared memory, stable across forks and re-imports.
+fn team_key(kind: MemoryKind, content: &str) -> String {
+    content_fingerprint(kind, &MemoryScope::Global, content)
+}
+
+fn read_team_file(path: &Path) -> Result<Vec<Memory>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    std::fs::read_to_string(path)?
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(idx, line)| {
+            let mem: Memory = serde_json::from_str(line).map_err(|e| {
+                BrainError::Validation(format!(
+                    "invalid record on line {} of {}: {e}",
+                    idx + 1,
+                    path.display()
+                ))
+            })?;
+            if mem.schema_version != CURRENT_SCHEMA_VERSION {
+                return Err(BrainError::Validation(format!(
+                    "unsupported schema_version {} on line {} of {}",
+                    mem.schema_version,
+                    idx + 1,
+                    path.display()
+                )));
+            }
+            Ok(mem)
+        })
+        .collect()
 }
 
 fn team_file_path(repo_root: &Path) -> PathBuf {
@@ -614,8 +853,7 @@ fn is_team_shareable(m: &Memory, repo_scope: &MemoryScope) -> bool {
         m.kind,
         MemoryKind::Decision | MemoryKind::Negative | MemoryKind::Procedural | MemoryKind::Semantic
     ) && matches!(m.status, MemoryStatus::Verified | MemoryStatus::Active)
-        && repo_scope.can_read(&m.scope)
-        && !matches!(m.scope, MemoryScope::Global | MemoryScope::Session { .. })
+        && m.scope.canonical_key() == repo_scope.canonical_key()
 }
 
 fn normalize_rel_path(raw: &str) -> Result<String> {

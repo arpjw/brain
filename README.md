@@ -12,9 +12,9 @@ Inspired by Hatchery's [*The bitter lesson for agent memory*](https://hatchery.b
 </picture>
 
 - **Storage:** bundled SQLite with WAL, FTS5, versioned migrations and transactional memory revisions. No cloud service, model API or external database required.
-- **Ingestion:** explicit MCP writes, CLI commands, structured event ingestion and optional hooks. `brain wrap` records command failures as negative knowledge and updates them on success.
+- **Ingestion:** explicit MCP writes, CLI commands, structured event ingestion and optional hooks. `brain wrap` records command failures as negative knowledge and replaces them when the same command passes.
 - **Retrieval:** SQL scope predicates before ranking, lexical FTS5 by default, optional local feature-hash embeddings and reciprocal rank fusion in the CLI. Context assembly includes active checkpoints and handoffs under an estimated token budget.
-- **Revisions:** memories carry provenance and epistemic status. Superseded, retracted and expired entries are excluded from default retrieval without silently overwriting history.
+- **Revisions:** memories carry provenance and epistemic status. Superseded, retracted and expired entries are excluded from default retrieval without silently overwriting history. Only the CLI can mark a memory verified; agents cannot.
 
 See [architecture](docs/architecture/overview.md) and the [Rust crates](crates/).
 
@@ -40,7 +40,7 @@ The diagram uses the synthetic pricing example in the [cross-process acceptance 
   <img src="docs/assets/scope-filter-light.svg" width="900" alt="A branch in repository A may read its own scope, its repository, optional workspace and global memory; sibling branches and repository B are excluded before ranking.">
 </picture>
 
-Repository identity is derived from Git; branches and worktrees have distinct scopes. Task and session scopes can also be specified. Queries only see their own scope and authorized ancestors, not sibling repositories or branches. This is application-level isolation, not an OS security boundary between processes running as the same user.
+Repository identity is derived from Git; branches and worktrees have distinct scopes. Task and session scopes can also be specified. Queries only see their own scope and authorized ancestors, not sibling repositories or branches. New memories default to the repository, so they are visible on every branch; checkpoints and handoffs stay on the active branch. This is application-level isolation, not an OS security boundary between processes running as the same user.
 
 ## Install
 
@@ -121,13 +121,15 @@ See the [MCP tool schemas](crates/brain-mcp/src/schema.rs) for arguments and lim
 brain ui --port 7878       # Inspect cache, memories, conflicts and events on 127.0.0.1
 brain blame src/main.rs    # Relate decisions and evidence to Git history
 brain wrap -- cargo test   # Record a failing command and its recovery
-brain stale                # Inspect memories affected by changed files
+brain remember --file src/main.rs "..."  # Attach a file so brain stale can track it
+brain stale                # Inspect memories whose attached files changed
+brain promote --branch x   # Move lasting memories from a branch to the repository
 brain log describe         # Discover available event fields before querying
 brain team push            # Export shareable repo-level memory to .brain/team.jsonl
 brain team pull            # Import from the team file
 ```
 
-Team export is opt-in; review the JSONL before committing or sharing it. The Unix daemon and [Rust SDK](crates/brain-sdk/) are available for custom integrations. [Python](sdks/python/) and [TypeScript](sdks/typescript/) clients are source previews; neither is published to a package registry.
+Team export is opt-in; review the JSONL before committing or sharing it. Pushing merges with the existing file, and pulled memories arrive as `proposed` because anyone with commit access can edit it. The Unix daemon and [Rust SDK](crates/brain-sdk/) are available for custom integrations. [Python](sdks/python/) and [TypeScript](sdks/typescript/) clients are source previews; neither is published to a package registry.
 
 ## Evaluation
 

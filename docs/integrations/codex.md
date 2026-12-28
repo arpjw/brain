@@ -11,7 +11,7 @@ codex mcp add brain -- "$(which brain)" mcp --harness codex
 codex mcp get brain
 ```
 
-This adds `[mcp_servers.brain]` to `~/.codex/config.toml` without disturbing existing servers. Alternatively, `brain connect codex --output .codex/config.toml` performs a non-destructive TOML merge and creates a `.brain.bak` backup.
+This adds `[mcp_servers.brain]` to `~/.codex/config.toml` without disturbing existing servers. Alternatively, `brain connect codex --output .codex/config.toml` performs a TOML merge that keeps your other settings and creates a `.brain.bak` backup.
 
 To remove:
 

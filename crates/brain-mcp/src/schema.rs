@@ -16,11 +16,12 @@ pub fn tool_definitions() -> Vec<Value> {
                         "default": "semantic"
                     },
                     "title": { "type": "string", "description": "Optional short title (max 256 bytes)." },
-                    "scope": { "type": "string", "description": "Optional scope: global, repo, branch, task:<id>, or session:<id>. Defaults to current repository/branch scope." },
+                    "scope": { "type": "string", "description": "Optional scope: global, repo, branch, task:<id>, or session:<id>. Defaults to the repository, so the memory is visible on every branch." },
                     "importance": { "type": "string", "enum": ["low", "normal", "high", "critical"], "default": "normal" },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "supersedes": { "type": "string", "description": "Optional MemoryId that this new memory supersedes." },
                     "source_kind": { "type": "string", "enum": ["user_declared", "tool_observed", "agent_inferred"], "default": "agent_inferred" },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Existing repository-relative files this memory depends on. `brain stale` flags the memory when they change." },
                     "harness": { "type": "string", "description": "Calling agent harness name (e.g. codex, claude-code, cursor)." }
                 },
                 "required": ["content"]
@@ -104,7 +105,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "expected_revision": { "type": "integer", "minimum": 1 },
                     "title": { "type": "string" },
                     "content": { "type": "string" },
-                    "status": { "type": "string", "enum": ["proposed", "active", "verified", "disputed", "superseded", "retracted", "expired"] },
+                    "status": { "type": "string", "enum": ["proposed", "active", "disputed", "superseded", "retracted", "expired"], "description": "Only the user can mark a memory verified, with the brain CLI." },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "reason": { "type": "string" }
                 },
@@ -162,7 +163,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "brain_sweep",
-            "description": "Expire memories past valid_until or past the Working memory TTL.",
+            "description": "Expire memories past valid_until or past the Working memory TTL, within the authorized scope.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

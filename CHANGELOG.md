@@ -9,6 +9,20 @@
 - Structured task checkpoints, handoffs, negative knowledge, and CLI/MCP interfaces.
 - Optional Unix-domain-socket daemon, local web inspector, Git staleness hooks, command wrapping, evidence-linked file history, and opt-in team JSONL export.
 
+### Pre-release audit fixes
+- Replaced the altered `LICENSE` text with the official Apache License 2.0.
+- `brain connect` merges into existing files or leaves them untouched; Claude Code MCP and hook settings go to their own files.
+- Memories follow a project through `git init`, its first commit and its first remote. Added `brain adopt` for other identity changes.
+- MCP memories default to the repository, and the server follows branch switches. Added `brain promote` for memories left on a branch.
+- Sweeps, supersession, revisions and conflicts are limited to the authorized scope. `brain sweep --all` covers the whole database.
+- MCP clients can no longer mark memories verified or rewrite verified ones, and `brain team pull` imports memories as proposed.
+- `brain remember --file` and the MCP `files` argument attach files, so `brain stale` works for memories saved by either.
+- `brain wrap` streams output, passes stdin through, and matches recoveries to the exact command and directory.
+- `brain hooks install` supports `core.hooksPath`, Husky and linked worktrees, and refuses to edit non-shell hooks.
+- `brain team push` merges instead of overwriting, and `brain team pull` works from forks.
+- Kind, tag, status and date filters apply before the result cap, and passed deadlines hide a memory without a sweep.
+- Claude Code hooks record every turn and tool call with its session ID.
+
 ### Integrations
 - Live-verified Codex and Antigravity setup on macOS arm64; other harnesses have the verification status documented in the README.
 - Rust SDK plus source previews of Python and TypeScript CLI clients.

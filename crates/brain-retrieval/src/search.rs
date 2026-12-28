@@ -1,5 +1,7 @@
+use std::fmt::Write as _;
+
 use brain_core::{BrainError, Memory, MemoryKind, MemoryScope, MemoryStatus, Result};
-use brain_store::{BrainStore, store::row_to_memory};
+use brain_store::{BrainStore, CURRENT_MEMORY_SQL, store::row_to_memory};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -252,13 +254,14 @@ fn query_fts5(
         .saturating_mul(4)
         .max(40);
 
+    let (filters, filter_vals) = filter_sql(query);
     let sql = format!(
         "SELECT {MEMORY_SELECT}, bm25(memories_fts, 2.0, 1.0, 1.5) AS rank_val
          FROM memories_fts
          JOIN memories m ON m.id = memories_fts.memory_id
          WHERE memories_fts MATCH ?
            AND m.scope_key IN ({ph})
-           AND m.status IN ('proposed', 'active', 'verified', 'disputed')
+           {filters}
          ORDER BY rank_val ASC
          LIMIT ?"
     );
@@ -269,6 +272,7 @@ fn query_fts5(
     for k in authorized_scopes {
         bind_vals.push(rusqlite::types::Value::Text(k.clone()));
     }
+    bind_vals.extend(filter_vals);
     bind_vals.push(rusqlite::types::Value::Integer(fetch_cap as i64));
 
     let mut stmt = store
@@ -304,15 +308,11 @@ fn query_filtered_scan(
     let ph = std::iter::repeat_n("?", authorized_scopes.len())
         .collect::<Vec<_>>()
         .join(", ");
-    let status_clause = if query.include_historical {
-        ""
-    } else {
-        " AND m.status IN ('proposed', 'active', 'verified', 'disputed')"
-    };
+    let (filters, filter_vals) = filter_sql(query);
     let sql = format!(
         "SELECT {MEMORY_SELECT}
          FROM memories m
-         WHERE m.scope_key IN ({ph}){status_clause}
+         WHERE m.scope_key IN ({ph}) {filters}
          ORDER BY m.updated_at DESC
          LIMIT 500"
     );
@@ -321,6 +321,7 @@ fn query_filtered_scan(
         .iter()
         .cloned()
         .map(rusqlite::types::Value::Text)
+        .chain(filter_vals)
         .collect();
 
     let mut stmt = store
@@ -339,14 +340,55 @@ fn query_filtered_scan(
     Ok(out)
 }
 
-fn matches_post_filters(mem: &Memory, query: &SearchQuery) -> bool {
+/// Build the filters shared by both candidate queries.
+///
+/// They must run in SQL, before `LIMIT`: filtering a capped candidate set afterwards silently
+/// loses matches that rank below unrelated memories.
+fn filter_sql(query: &SearchQuery) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value;
+
+    fn any_of(sql: &mut String, vals: &mut Vec<Value>, column: &str, items: Vec<&'static str>) {
+        if !items.is_empty() {
+            let marks = vec!["?"; items.len()].join(", ");
+            let _ = write!(sql, " AND m.{column} IN ({marks})");
+            vals.extend(items.into_iter().map(|i| Value::Text(i.to_string())));
+        }
+    }
+
+    let mut sql = String::new();
+    let mut vals = Vec::new();
+    if !query.include_historical {
+        let _ = write!(sql, " AND {CURRENT_MEMORY_SQL}");
+    }
+    let kinds = query.kinds.iter().map(|k| k.as_str()).collect();
+    any_of(&mut sql, &mut vals, "kind", kinds);
+    let statuses = query.statuses.iter().map(|s| s.as_str()).collect();
+    any_of(&mut sql, &mut vals, "status", statuses);
+    for tag in &query.tags {
+        sql.push_str(
+            " AND EXISTS (SELECT 1 FROM json_each(m.tags_json) WHERE value = ? COLLATE NOCASE)",
+        );
+        vals.push(Value::Text(tag.clone()));
+    }
+    if let Some(since) = query.since {
+        sql.push_str(" AND m.updated_at >= ?");
+        vals.push(Value::Text(since.to_rfc3339()));
+    }
+    if let Some(until) = query.until {
+        sql.push_str(" AND m.updated_at <= ?");
+        vals.push(Value::Text(until.to_rfc3339()));
+    }
+    (sql, vals)
+}
+
+pub(crate) fn matches_post_filters(mem: &Memory, query: &SearchQuery) -> bool {
     if !query.kinds.is_empty() && !query.kinds.contains(&mem.kind) {
         return false;
     }
     if !query.statuses.is_empty() && !query.statuses.contains(&mem.status) {
         return false;
     }
-    if !query.include_historical && !mem.status.is_current() {
+    if !query.include_historical && !mem.is_current_at(Utc::now()) {
         return false;
     }
     if !query.tags.is_empty()

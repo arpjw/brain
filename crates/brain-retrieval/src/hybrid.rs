@@ -12,7 +12,9 @@ use brain_store::BrainStore;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::search::{SearchHit, SearchQuery, SearchResponse, search_memories};
+use crate::search::{
+    SearchHit, SearchQuery, SearchResponse, matches_post_filters, search_memories,
+};
 
 /// Options for Stage 2/3 hybrid & graph-aware search.
 #[derive(Debug, Clone, Default)]
@@ -84,7 +86,7 @@ pub fn search_memories_hybrid(
         let Ok(mem) = store.get_memory_scoped(id, &query.authorized_scope) else {
             continue;
         };
-        if !matches_filters(&mem, query) {
+        if !matches_post_filters(&mem, query) {
             continue;
         }
         by_id.insert(
@@ -135,7 +137,7 @@ pub fn search_memories_hybrid(
                         continue;
                     }
                     if let Ok(mem) = store.get_memory_scoped(&neighbor, &query.authorized_scope)
-                        && matches_filters(&mem, query)
+                        && matches_post_filters(&mem, query)
                     {
                         by_id.insert(
                             neighbor,
@@ -198,37 +200,6 @@ pub fn search_memories_hybrid(
         hits: paginated,
         authorized_scopes: query.authorized_scope.authorized_read_keys(),
     })
-}
-
-fn matches_filters(mem: &Memory, query: &SearchQuery) -> bool {
-    if !query.include_historical && !mem.status.is_current() {
-        return false;
-    }
-    if !query.kinds.is_empty() && !query.kinds.contains(&mem.kind) {
-        return false;
-    }
-    if !query.statuses.is_empty() && !query.statuses.contains(&mem.status) {
-        return false;
-    }
-    if !query.tags.is_empty()
-        && !query
-            .tags
-            .iter()
-            .all(|t| mem.tags.iter().any(|mt| mt.eq_ignore_ascii_case(t)))
-    {
-        return false;
-    }
-    if let Some(since) = query.since
-        && mem.updated_at < since
-    {
-        return false;
-    }
-    if let Some(until) = query.until
-        && mem.updated_at > until
-    {
-        return false;
-    }
-    true
 }
 
 fn compute_file_boost(mem: &Memory, relevant_files: &[String]) -> f64 {

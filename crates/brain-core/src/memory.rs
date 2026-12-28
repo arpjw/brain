@@ -404,6 +404,13 @@ pub struct Memory {
     pub superseded_by: Option<MemoryId>,
 }
 
+impl Memory {
+    /// Whether default retrieval may return this memory: a current status and no passed deadline.
+    pub fn is_current_at(&self, now: DateTime<Utc>) -> bool {
+        self.status.is_current() && self.valid_until.is_none_or(|until| until > now)
+    }
+}
+
 /// Immutable snapshot of a memory at a prior revision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryRevision {

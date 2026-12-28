@@ -1,9 +1,11 @@
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 use brain_core::{
-    AgentIdentity, BrainError, CheckpointId, ConflictId, ConflictStatus, CreateCheckpointRequest,
-    CreateHandoffRequest, CreateMemoryRequest, Importance, MemoryId, MemoryKind, MemoryScope,
-    MemoryStatus, ProjectIdentity, Provenance, Result, ReviseMemoryRequest, SourceKind,
+    AgentIdentity, BrainError, CheckpointId, ConfigStamp, ConflictId, ConflictStatus,
+    CreateCheckpointRequest, CreateHandoffRequest, CreateMemoryRequest, EvidenceRef, Importance,
+    MemoryId, MemoryKind, MemoryScope, MemoryStatus, ProjectIdentity, Provenance, Result,
+    ReviseMemoryRequest, SourceKind,
 };
 use brain_embeddings::LocalHashEmbedder;
 use brain_retrieval::{
@@ -31,11 +33,58 @@ pub struct McpServerConfig {
 pub struct McpServer {
     store: BrainStore,
     config: McpServerConfig,
+    follow_dir: Option<PathBuf>,
+    config_stamp: Option<ConfigStamp>,
 }
 
 impl McpServer {
     pub fn new(store: BrainStore, config: McpServerConfig) -> Self {
-        Self { store, config }
+        Self {
+            store,
+            config,
+            follow_dir: None,
+            config_stamp: None,
+        }
+    }
+
+    /// Track the Git checkout at `dir`, so requests use the branch and commit checked out now
+    /// rather than the ones from server startup. New memories then default to repository scope;
+    /// checkpoints and handoffs stay on the active branch.
+    #[must_use]
+    pub fn following(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.follow_dir = Some(dir.into());
+        self
+    }
+
+    fn refresh_project(&mut self) -> Result<()> {
+        let Some(dir) = &self.follow_dir else {
+            return Ok(());
+        };
+        let current = match &self.config.project {
+            Some(previous) => {
+                let Some(current) = previous.refreshed(dir, &mut self.config_stamp) else {
+                    return Ok(());
+                };
+                // Keep the last known project if Git is briefly unavailable.
+                if previous.is_git && !current.is_git {
+                    return Ok(());
+                }
+                current
+            }
+            None => ProjectIdentity::detect(dir),
+        };
+        self.store.reconcile_project(&current)?;
+        self.config.authorized_scope = current.active_scope();
+        self.config.project = Some(current);
+        Ok(())
+    }
+
+    /// Scope for new memories when the caller names none.
+    fn default_memory_scope(&self) -> MemoryScope {
+        match (&self.follow_dir, &self.config.project) {
+            (Some(_), Some(project)) => project.repository_scope(),
+            _ => self.config.authorized_scope.clone(),
+        }
     }
 
     pub fn store(&self) -> &BrainStore {
@@ -138,7 +187,8 @@ impl McpServer {
         })
     }
 
-    fn handle_resources_read(&self, params: &Value) -> Result<Value> {
+    fn handle_resources_read(&mut self, params: &Value) -> Result<Value> {
+        self.refresh_project()?;
         let uri = params
             .get("uri")
             .and_then(Value::as_str)
@@ -188,6 +238,7 @@ impl McpServer {
     }
 
     fn handle_tools_call(&mut self, params: &Value) -> Result<Value> {
+        self.refresh_project()?;
         let name = params
             .get("name")
             .and_then(Value::as_str)
@@ -278,7 +329,11 @@ impl McpServer {
             .get("title")
             .and_then(Value::as_str)
             .map(ToString::to_string);
-        let scope = self.resolve_authorized_scope(args.get("scope").and_then(Value::as_str))?;
+        let scope = match args.get("scope").and_then(Value::as_str) {
+            Some(spec) => self.resolve_authorized_scope(Some(spec))?,
+            None => self.default_memory_scope(),
+        };
+        let evidence = self.file_evidence(args)?;
         let importance: Importance = args
             .get("importance")
             .and_then(Value::as_str)
@@ -314,23 +369,42 @@ impl McpServer {
             recorded_at: Utc::now(),
         };
 
-        let outcome = self.store.remember(CreateMemoryRequest {
-            kind,
-            scope,
-            title,
-            content,
-            status: None,
-            provenance,
-            evidence: Vec::new(),
-            tags,
-            importance,
-            confidence: None,
-            valid_from: None,
-            valid_until: None,
-            supersedes,
-        })?;
+        // "The user said so" is the agent's claim here, so it cannot make a memory verified.
+        let status = (source_kind == SourceKind::UserDeclared).then_some(MemoryStatus::Active);
+        let outcome = self.store.remember_authorized(
+            CreateMemoryRequest {
+                kind,
+                scope,
+                title,
+                content,
+                status,
+                provenance,
+                evidence,
+                tags,
+                importance,
+                confidence: None,
+                valid_from: None,
+                valid_until: None,
+                supersedes,
+            },
+            &self.config.authorized_scope,
+        )?;
 
         serde_json::to_value(outcome).map_err(|e| BrainError::Serialization(e.to_string()))
+    }
+
+    fn file_evidence(&self, args: &Value) -> Result<Vec<EvidenceRef>> {
+        let files = string_array(args.get("files"))?;
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let project = self.config.project.as_ref().ok_or_else(|| {
+            BrainError::Validation("'files' requires a detected project directory".into())
+        })?;
+        files
+            .iter()
+            .map(|f| project.file_evidence(&project.root_path, f))
+            .collect()
     }
 
     fn tool_recall(&self, args: &Value) -> Result<Value> {
@@ -530,7 +604,7 @@ impl McpServer {
                 .ok_or_else(|| BrainError::Validation("missing 'memory_id'".into()))?,
         )?;
         // Enforce scope authorization before modifying.
-        let _ = self
+        let existing = self
             .store
             .get_memory_scoped(&memory_id, &self.config.authorized_scope)?;
 
@@ -539,6 +613,19 @@ impl McpServer {
             .and_then(Value::as_str)
             .map(str::parse::<MemoryStatus>)
             .transpose()?;
+        // Verified means a person confirmed this exact text, which an agent cannot do for them.
+        if status == Some(MemoryStatus::Verified) && existing.status != MemoryStatus::Verified {
+            return Err(BrainError::Validation(format!(
+                "only the user can verify a memory: `brain revise {memory_id} --status verified`"
+            )));
+        }
+        if existing.status == MemoryStatus::Verified
+            && (args.get("content").is_some() || args.get("title").is_some())
+        {
+            return Err(BrainError::Validation(format!(
+                "memory '{memory_id}' was verified by the user; record the change with brain_remember and supersedes='{memory_id}'"
+            )));
+        }
         let tags = args
             .get("tags")
             .map(|v| string_array(Some(v)))
@@ -563,6 +650,15 @@ impl McpServer {
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
         })?;
+        if status == Some(MemoryStatus::Active)
+            && let Some(commit) = self
+                .config
+                .project
+                .as_ref()
+                .and_then(|p| p.head_commit.as_deref())
+        {
+            self.store.set_provenance_commit(&updated.id, commit)?;
+        }
         serde_json::to_value(updated).map_err(|e| BrainError::Serialization(e.to_string()))
     }
 
@@ -678,7 +774,9 @@ impl McpServer {
             .get("working_ttl_hours")
             .and_then(Value::as_u64)
             .unwrap_or(168);
-        let report = self.store.sweep_expired(ttl)?;
+        let report = self
+            .store
+            .sweep_expired_scoped(&self.config.authorized_scope, ttl)?;
         serde_json::to_value(report).map_err(|e| BrainError::Serialization(e.to_string()))
     }
 

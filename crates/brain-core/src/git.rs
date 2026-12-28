@@ -4,7 +4,9 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::error::{BrainError, Result};
 use crate::id::RepositoryId;
+use crate::memory::{EvidenceKind, EvidenceRef};
 use crate::scope::MemoryScope;
 
 /// Read-only, Git-aware project identity detected from a working directory.
@@ -29,7 +31,12 @@ pub struct ProjectIdentity {
     pub worktree_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sanitized_remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_commit: Option<String>,
 }
+
+/// Modification time and size of a Git config file.
+pub type ConfigStamp = (std::time::SystemTime, u64);
 
 impl ProjectIdentity {
     /// Detect project identity from `dir` (falling back cleanly for non-Git directories).
@@ -89,13 +96,34 @@ impl ProjectIdentity {
             is_linked_worktree,
             worktree_id,
             sanitized_remote,
+            root_commit,
         }
     }
 
+    /// Re-detect only if the checkout moved since this identity was taken.
+    ///
+    /// Costs one Git process when nothing changed, against several for a full detection.
+    /// `config_stamp` holds the state of the Git config (which names the remote) between calls.
+    pub fn refreshed(&self, dir: &Path, config_stamp: &mut Option<ConfigStamp>) -> Option<Self> {
+        let stamp = self.common_git_dir.as_ref().and_then(|common| {
+            let meta = std::fs::metadata(common.join("config")).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        });
+        let config_unchanged = stamp.is_some() && *config_stamp == stamp;
+        *config_stamp = stamp;
+        if config_unchanged
+            && let Some(commit) = &self.head_commit
+            && let Some(out) = run_git(dir, &["rev-parse", "HEAD", "--abbrev-ref", "HEAD"])
+            && out == format!("{commit}\n{}", self.branch.as_deref().unwrap_or("HEAD"))
+        {
+            return None;
+        }
+        let current = Self::detect(dir);
+        (current != *self).then_some(current)
+    }
+
     fn non_git(canonical_dir: &Path) -> Self {
-        let hash = short_sha256(&format!("dir:{}", canonical_dir.display()));
-        let repository_id =
-            RepositoryId::parse(format!("repo_{hash}")).expect("hex hash is valid id");
+        let repository_id = directory_repo_id(canonical_dir);
         Self {
             repository_id,
             is_git: false,
@@ -108,7 +136,70 @@ impl ProjectIdentity {
             is_linked_worktree: false,
             worktree_id: None,
             sanitized_remote: None,
+            root_commit: None,
         }
+    }
+
+    /// Identifiers this same checkout would have had at an earlier, less complete stage:
+    /// before `git init`, before its first commit, or before it had an `origin` remote.
+    pub fn earlier_ids(&self) -> Vec<RepositoryId> {
+        if !self.is_git {
+            return Vec::new();
+        }
+        let common = self.common_git_dir.as_deref();
+        let root = self.root_commit.as_deref();
+        let remote = self.sanitized_remote.as_deref();
+        let mut ids = vec![
+            directory_repo_id(&self.root_path),
+            derive_repo_id(None, None, common, &self.root_path),
+            derive_repo_id(None, remote, common, &self.root_path),
+            derive_repo_id(root, None, common, &self.root_path),
+        ];
+        ids.sort();
+        ids.dedup();
+        ids.retain(|id| *id != self.repository_id);
+        ids
+    }
+
+    /// Whether `other` was recorded from this same checkout on disk.
+    pub fn same_checkout(&self, other: &Self) -> bool {
+        if other.is_git {
+            self.common_git_dir.is_some() && self.common_git_dir == other.common_git_dir
+        } else {
+            self.root_path == other.root_path
+        }
+    }
+
+    /// Build repository-relative file evidence for `raw`, resolved against `base`.
+    ///
+    /// The file must exist inside the repository, so typos do not become permanently stale.
+    pub fn file_evidence(&self, base: &Path, raw: &str) -> Result<EvidenceRef> {
+        let joined = base.join(raw);
+        let resolved = joined
+            .parent()
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .zip(joined.file_name())
+            .map(|(parent, name)| parent.join(name))
+            .filter(|p| p.is_file())
+            .ok_or_else(|| {
+                BrainError::Validation(format!("evidence file '{raw}' does not exist"))
+            })?;
+        let relative = resolved.strip_prefix(&self.root_path).map_err(|_| {
+            BrainError::Validation(format!(
+                "evidence file '{raw}' is outside the current repository"
+            ))
+        })?;
+        let target = relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        Ok(EvidenceRef {
+            kind: EvidenceKind::FilePath,
+            target,
+            summary: None,
+            fingerprint: None,
+        })
     }
 
     /// Default repository-level scope for this detected project.
@@ -137,6 +228,11 @@ impl ProjectIdentity {
             self.repository_scope()
         }
     }
+}
+
+fn directory_repo_id(dir: &Path) -> RepositoryId {
+    let hash = short_sha256(&format!("dir:{}", dir.display()));
+    RepositoryId::parse(format!("repo_{hash}")).expect("hex hash is valid id")
 }
 
 fn derive_repo_id(

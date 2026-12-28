@@ -18,7 +18,7 @@ pub use checkpoint::{Checkpoint, CreateCheckpointRequest, CreateHandoffRequest, 
 pub use config::BrainConfig;
 pub use error::{BrainError, Result};
 pub use event::{EventEnvelope, EventKind, IngestEventRequest};
-pub use git::ProjectIdentity;
+pub use git::{ConfigStamp, ProjectIdentity};
 pub use id::{
     CheckpointId, ConflictId, EventId, HandoffId, MemoryId, RepositoryId, SessionId, TaskId,
     WorkspaceId,

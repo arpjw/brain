@@ -32,10 +32,15 @@ brain blame src/main.rs
 # Auto-capture failing test/build commands as Negative knowledge + recovery when they pass
 brain wrap -- cargo test
 
+# Attach files to a memory so brain can tell when it may be out of date
+brain remember --kind decision --file src/auth.rs "Use short-lived JWTs."
+
 # Check for memories whose referenced files changed since they were recorded
 brain stale --mark-disputed
+# After checking one, confirm it at the current commit
+brain revise <memory_id> --status verified
 
-# Optionally install non-destructive post-commit / post-checkout hooks in a repo
+# Optionally install post-commit / post-checkout hooks (supports core.hooksPath, Husky and worktrees)
 brain hooks install
 
 # Launch local read/resolve web inspector (127.0.0.1 only)
@@ -46,7 +51,12 @@ brain team push
 brain team pull
 ```
 
-## 4. Rollback / Cleanup
+## 4. If Memories Seem to Be Missing
+
+- **Saved on another branch:** versions before this one saved agent memories to the current branch. `brain promote --branch <name> --dry-run` shows how many would move to the repository; drop `--dry-run` to move them.
+- **Repository renamed or `origin` changed:** `brain init` prints the previous repository ID and the `brain adopt <repo_id>` command that moves its memories. Adding a first commit or first remote is handled automatically.
+
+## 5. Rollback / Cleanup
 
 - Backups of your original configs are saved as `*.brain.bak` (`~/.codex/config.toml.brain.bak`, `~/.codex/AGENTS.md.brain.bak`, `~/.gemini/config/mcp_config.json.brain.bak`).
 - To disable `brain` in either harness at any time:

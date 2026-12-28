@@ -13,9 +13,10 @@ See [docs/security/threat-model.md](docs/security/threat-model.md) for the full 
 ## Security boundaries and guarantees
 
 - **Local-first by default:** No telemetry, analytics, outbound network requests, or remote sync.
-- **Hard scope isolation:** Queries specify an authorized scope; repository and branch boundaries are enforced in SQL before retrieval ranking and re-checked in Rust. This is an application-level isolation boundary, not an OS sandbox between processes running under the same unrestricted OS user.
+- **Hard scope isolation:** Queries specify an authorized scope; repository and branch boundaries are enforced in SQL before retrieval ranking and re-checked in Rust. Revisions, supersession, retraction, conflicts and agent- or CLI-triggered sweeps are checked against the same scope; only the daemon and `brain sweep --all` maintain the whole database. This is an application-level isolation boundary, not an OS sandbox between processes running under the same unrestricted OS user.
 - **Secret redaction:** Deterministic pattern-based redaction runs before persistence for common credential formats (API keys, private keys, JWTs, bearer tokens, credentialed URLs). Pattern-based redaction is defense-in-depth and cannot guarantee catching every novel secret format.
 - **Untrusted-data framing:** Retrieved memories and checkpoints are explicitly delimited in `<brain_memory_data trust="untrusted">` as data, not privileged instructions. `brain` never executes remembered commands or grants permissions.
+- **Trust levels:** MCP clients cannot mark a memory `verified` or rewrite one that is. Memories imported with `brain team pull` are always `proposed`, whatever the file claims.
 - **Deletion & privacy semantics:**
   - **Retraction (logical deletion):** `brain forget <id>` transitions a memory to `retracted` and removes its FTS5 and `memory_embeddings` entries so it cannot resurface in default retrieval while preserving audit history.
   - **Supersession:** Replacing a memory marks the prior record `superseded` and excludes it from default retrieval unless historical lookup is requested.

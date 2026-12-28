@@ -61,8 +61,8 @@ impl BrainClient {
             workspace_id: None,
             repository_id: identity.repository_id.clone(),
         };
-        let store = BrainStore::open(db_path)?;
-        store.upsert_project(&identity)?;
+        let mut store = BrainStore::open(db_path)?;
+        store.reconcile_project(&identity)?;
         Ok(Self {
             store,
             scope,
@@ -105,7 +105,7 @@ impl BrainClient {
 
     /// Persist a full [`CreateMemoryRequest`] and index its local embedding if hybrid mode is on.
     pub fn remember(&mut self, req: CreateMemoryRequest) -> Result<RememberOutcome> {
-        let outcome = self.store.remember(req)?;
+        let outcome = self.store.remember_authorized(req, &self.scope)?;
         if self.hybrid_enabled {
             index_memory(&self.store, &self.embedder, &outcome.memory)?;
         }
@@ -212,7 +212,8 @@ impl BrainClient {
     }
 
     pub fn sweep_expired(&mut self, working_ttl_hours: u64) -> Result<SweepReport> {
-        self.store.sweep_expired(working_ttl_hours)
+        self.store
+            .sweep_expired_scoped(&self.scope, working_ttl_hours)
     }
 
     pub fn reindex_embeddings(&self) -> Result<u64> {

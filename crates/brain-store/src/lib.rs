@@ -11,20 +11,22 @@
 pub mod devtools;
 pub mod event_log;
 pub mod export;
+pub mod identity;
 pub mod migrations;
 pub mod store;
 
 pub use devtools::{
     BlameCommit, FileBlameReport, ReplayReport, StaleMemoryItem, StalenessReport, TeamSyncReport,
-    install_git_hooks,
+    install_git_hooks, shell_quote,
 };
 pub use event_log::{
     EventKindStat, EventLogDescription, EventNote, EventRecord, EventSearchHit, HotCacheEntry,
     SessionSummary, SqlQueryResult,
 };
 pub use export::{ExportBundle, ExportFormat, ImportReport, export_memories, import_memories};
+pub use identity::ProjectReconciliation;
 pub use migrations::LATEST_MIGRATION_VERSION;
 pub use store::{
-    AccessStatsMap, BrainStore, DoctorReport, IngestOutcome, MemoryLink, RememberOutcome,
-    StatusSummary, SweepReport,
+    AccessStatsMap, BrainStore, CURRENT_MEMORY_SQL, DoctorReport, IngestOutcome, MemoryLink,
+    RememberOutcome, StatusSummary, SweepReport,
 };

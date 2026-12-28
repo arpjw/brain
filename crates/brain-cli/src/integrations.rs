@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use brain_core::{BrainError, Result};
+use brain_store::shell_quote;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -120,13 +121,13 @@ pub fn generate_config_snippet(
                     "SessionStart": [{
                         "hooks": [{
                             "type": "command",
-                            "command": format!("{brain_bin} context --budget 2000")
+                            "command": format!("{} context --budget 2000", shell_quote(brain_bin))
                         }]
                     }],
                     "Stop": [{
                         "hooks": [{
                             "type": "command",
-                            "command": format!("{brain_bin} ingest --format claude-hook")
+                            "command": format!("{} ingest --format claude-hook", shell_quote(brain_bin))
                         }]
                     }]
                 }
@@ -184,8 +185,41 @@ pub fn generate_config_snippet(
     }
 }
 
+pub fn is_claude(harness: &str) -> bool {
+    matches!(
+        harness.to_ascii_lowercase().as_str(),
+        "claude" | "claude-code"
+    )
+}
+
+/// Whether `target` is a Claude Code settings file (hooks) rather than an MCP config.
+pub fn is_claude_settings(target: &Path) -> bool {
+    target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| matches!(n, "settings.json" | "settings.local.json"))
+}
+
+/// Pick the part of the combined Claude Code snippet that belongs in `target`.
+pub fn claude_file_content(snippet: &str, target: &Path) -> Result<String> {
+    let combined: Value =
+        serde_json::from_str(snippet).map_err(|e| BrainError::Serialization(e.to_string()))?;
+    let part = if is_claude_settings(target) {
+        "claude_settings"
+    } else {
+        "mcp_json"
+    };
+    pretty(&combined[part])
+}
+
+fn pretty(value: &Value) -> Result<String> {
+    serde_json::to_string_pretty(value)
+        .map(|s| format!("{s}\n"))
+        .map_err(|e| BrainError::Serialization(e.to_string()))
+}
+
 /// Write a generated JSON/TOML config snippet safely to `target`:
-/// - Never clobbers unrelated MCP servers or TOML sections when `target` already exists.
+/// - Merges into an existing file, or fails without touching it when that is not possible.
 /// - Creates a `<target>.brain.bak` backup before modifying an existing file.
 /// - Idempotent across repeated invocations.
 pub fn write_config_file(target: &Path, content: &str) -> Result<()> {
@@ -194,48 +228,132 @@ pub fn write_config_file(target: &Path, content: &str) -> Result<()> {
     {
         std::fs::create_dir_all(parent)?;
     }
-
-    if target.exists() {
-        let existing = std::fs::read_to_string(target)?;
-        // Backup existing file before mutating so changes are reversible.
-        let mut bak = target.as_os_str().to_os_string();
-        bak.push(".brain.bak");
-        std::fs::write(std::path::PathBuf::from(bak), &existing)?;
-
-        // Try JSON non-destructive merge first if both parse as JSON objects.
-        if let (Ok(mut base), Ok(incoming)) = (
-            serde_json::from_str::<Value>(&existing),
-            serde_json::from_str::<Value>(content),
-        ) && merge_json_mcp_entry(&mut base, &incoming)
-        {
-            let merged = serde_json::to_string_pretty(&base)
-                .map_err(|e| BrainError::Serialization(e.to_string()))?;
-            std::fs::write(target, format!("{merged}\n"))?;
-            return Ok(());
-        }
-
-        // Try TOML non-destructive merge for Codex (`[mcp_servers.brain]`).
-        if let (Ok(mut base_tbl), Ok(inc_tbl)) = (
-            existing.parse::<toml::Table>(),
-            content.parse::<toml::Table>(),
-        ) && let Some(inc_servers) = inc_tbl.get("mcp_servers").and_then(toml::Value::as_table)
-            && let Some(brain_val) = inc_servers.get("brain")
-        {
-            let servers = base_tbl
-                .entry("mcp_servers".to_string())
-                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-            if let Some(tbl) = servers.as_table_mut() {
-                tbl.insert("brain".to_string(), brain_val.clone());
-                let rendered = toml::to_string_pretty(&base_tbl)
-                    .map_err(|e| BrainError::Serialization(e.to_string()))?;
-                std::fs::write(target, rendered)?;
-                return Ok(());
-            }
-        }
+    let existing = if target.exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        String::new()
+    };
+    if existing.trim().is_empty() {
+        std::fs::write(target, content)?;
+        return Ok(());
     }
 
-    std::fs::write(target, content)?;
+    let merged = merge_config(&existing, content).ok_or_else(|| {
+        BrainError::Config(format!(
+            "cannot safely merge into {} (comments or an unexpected layout?); nothing was changed. Run the same command without --output and add the snippet yourself",
+            target.display()
+        ))
+    })??;
+    if merged != existing {
+        write_backup(target, &existing)?;
+        std::fs::write(target, merged)?;
+    }
     Ok(())
+}
+
+fn write_backup(target: &Path, content: &str) -> Result<()> {
+    let mut bak = target.as_os_str().to_os_string();
+    bak.push(".brain.bak");
+    std::fs::write(std::path::PathBuf::from(bak), content)?;
+    Ok(())
+}
+
+/// Merge `content` into `existing`, or return `None` if the two cannot be combined.
+fn merge_config(existing: &str, content: &str) -> Option<Result<String>> {
+    if let Ok(incoming) = serde_json::from_str::<Value>(content) {
+        let mut base = serde_json::from_str::<Value>(existing).ok()?;
+        let merged = if incoming.get("sidecar").is_some() {
+            // A sidecar manifest is entirely ours, so only replace a previous one.
+            let ours = base.get("sidecar") == incoming.get("sidecar");
+            base = incoming;
+            ours
+        } else if let Some(hooks) = incoming.get("hooks") {
+            merge_claude_hooks(&mut base, hooks)
+        } else {
+            merge_json_mcp_entry(&mut base, &incoming)
+        };
+        return merged.then(|| pretty(&base));
+    }
+
+    // TOML merge for Codex (`[mcp_servers.brain]`).
+    let mut base = existing.parse::<toml::Table>().ok()?;
+    let incoming = content.parse::<toml::Table>().ok()?;
+    let brain = incoming.get("mcp_servers")?.get("brain")?.clone();
+    let servers = base
+        .entry("mcp_servers".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()?;
+    if servers.get("brain") == Some(&brain) {
+        return Some(Ok(existing.to_string()));
+    }
+    servers.insert("brain".to_string(), brain);
+    // Appending keeps the user's comments and formatting; re-render only if that is not enough.
+    let appended = format!("{}\n\n{content}", existing.trim_end());
+    if appended.parse::<toml::Table>().ok().as_ref() == Some(&base) {
+        return Some(Ok(appended));
+    }
+    Some(toml::to_string_pretty(&base).map_err(|e| BrainError::Serialization(e.to_string())))
+}
+
+const CLAUDE_HOOK_SUFFIXES: [&str; 2] = [" context --budget 2000", " ingest --format claude-hook"];
+
+/// Drop brain's own hook commands, keeping every other hook. Returns whether any were removed.
+fn remove_claude_hooks(base: &mut Value) -> bool {
+    let Some(events) = base.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut removed = false;
+    for groups in events.values_mut().filter_map(Value::as_array_mut) {
+        groups.retain_mut(|group| {
+            let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = hooks.len();
+            hooks.retain(|hook| {
+                !hook
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| CLAUDE_HOOK_SUFFIXES.iter().any(|s| c.ends_with(s)))
+            });
+            let changed = hooks.len() != before;
+            removed |= changed;
+            !(changed && hooks.is_empty())
+        });
+    }
+    if removed {
+        events.retain(|_, groups| groups.as_array().is_none_or(|g| !g.is_empty()));
+        if events.is_empty()
+            && let Some(obj) = base.as_object_mut()
+        {
+            obj.remove("hooks");
+        }
+    }
+    removed
+}
+
+fn merge_claude_hooks(base: &mut Value, incoming: &Value) -> bool {
+    remove_claude_hooks(base);
+    let (Some(base), Some(incoming)) = (base.as_object_mut(), incoming.as_object()) else {
+        return false;
+    };
+    let Some(events) = base
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+    else {
+        return false;
+    };
+    for (event, groups) in incoming {
+        let Some(target) = events
+            .entry(event.clone())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+        else {
+            return false;
+        };
+        target.extend(groups.as_array().into_iter().flatten().cloned());
+    }
+    true
 }
 
 fn merge_json_mcp_entry(base: &mut Value, incoming: &Value) -> bool {
@@ -280,13 +398,10 @@ pub fn disconnect_json_config(target: &Path) -> Result<bool> {
         if let Some(obj) = val.get_mut("mcp").and_then(Value::as_object_mut) {
             removed |= obj.remove("brain").is_some();
         }
+        removed |= remove_claude_hooks(&mut val);
         if removed {
-            let mut bak = target.as_os_str().to_os_string();
-            bak.push(".brain.bak");
-            std::fs::write(std::path::PathBuf::from(bak), &raw)?;
-            let updated = serde_json::to_string_pretty(&val)
-                .map_err(|e| BrainError::Serialization(e.to_string()))?;
-            std::fs::write(target, format!("{updated}\n"))?;
+            write_backup(target, &raw)?;
+            std::fs::write(target, pretty(&val)?)?;
         }
         return Ok(removed);
     }
@@ -298,9 +413,7 @@ pub fn disconnect_json_config(target: &Path) -> Result<bool> {
             .and_then(toml::Value::as_table_mut)
             .is_some_and(|s| s.remove("brain").is_some());
         if removed {
-            let mut bak = target.as_os_str().to_os_string();
-            bak.push(".brain.bak");
-            std::fs::write(std::path::PathBuf::from(bak), &raw)?;
+            write_backup(target, &raw)?;
             let rendered = toml::to_string_pretty(&tbl)
                 .map_err(|e| BrainError::Serialization(e.to_string()))?;
             std::fs::write(target, rendered)?;

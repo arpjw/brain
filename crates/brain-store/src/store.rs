@@ -84,6 +84,12 @@ pub struct DoctorReport {
     pub notes: Vec<String>,
 }
 
+/// SQL predicate matching [`Memory::is_current_at`] for the present moment.
+///
+/// The timestamp is a subquery so SQLite computes it once per query instead of once per row.
+/// Column names are unambiguous in every query that joins `memories`, so no alias is needed.
+pub const CURRENT_MEMORY_SQL: &str = "(status IN ('proposed', 'active', 'verified', 'disputed') AND (valid_until IS NULL OR valid_until > (SELECT strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'))))";
+
 /// Local SQLite-backed memory store.
 pub struct BrainStore {
     conn: Connection,
@@ -136,6 +142,10 @@ impl BrainStore {
         &self.conn
     }
 
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     pub fn database_path(&self) -> Option<&Path> {
         self.db_path.as_deref()
     }
@@ -162,7 +172,27 @@ impl BrainStore {
     }
 
     /// Validate, redact secrets, deduplicate, and transactionally persist a memory record.
+    ///
+    /// A superseded memory must be visible from the new record's scope or belong to the same
+    /// repository. Callers with a wider authorized scope use [`Self::remember_authorized`].
     pub fn remember(&mut self, req: CreateMemoryRequest) -> Result<RememberOutcome> {
+        self.remember_inner(req, None)
+    }
+
+    /// Like [`Self::remember`], but authorizes `supersedes` against the caller's scope.
+    pub fn remember_authorized(
+        &mut self,
+        req: CreateMemoryRequest,
+        authorized_scope: &MemoryScope,
+    ) -> Result<RememberOutcome> {
+        self.remember_inner(req, Some(authorized_scope))
+    }
+
+    fn remember_inner(
+        &mut self,
+        req: CreateMemoryRequest,
+        authorized_scope: Option<&MemoryScope>,
+    ) -> Result<RememberOutcome> {
         validate_create_memory(&req)?;
 
         let (content, mut total_redactions) = if self.redact_secrets {
@@ -195,10 +225,11 @@ impl BrainStore {
         if req.supersedes.is_none() {
             let existing_id: Option<String> = tx
                 .query_row(
-                    "SELECT id FROM memories
-                     WHERE scope_key = ?1 AND content_hash = ?2
-                       AND status IN ('proposed', 'active', 'verified', 'disputed')
-                     LIMIT 1",
+                    &format!(
+                        "SELECT id FROM memories
+                         WHERE scope_key = ?1 AND content_hash = ?2 AND {CURRENT_MEMORY_SQL}
+                         LIMIT 1"
+                    ),
                     params![&scope_key, &content_hash],
                     |row| row.get(0),
                 )
@@ -255,6 +286,21 @@ impl BrainStore {
             let old_mem = fetch_memory_tx(&tx, old_id.as_str()).map_err(|_| {
                 BrainError::NotFound(format!("superseded memory '{old_id}' not found"))
             })?;
+            let allowed = authorized_scope.map_or_else(
+                || {
+                    memory.scope.can_read(&old_mem.scope)
+                        || (memory.scope.repository_id().is_some()
+                            && memory.scope.repository_id() == old_mem.scope.repository_id())
+                },
+                |scope| scope.can_read(&old_mem.scope),
+            );
+            if !allowed {
+                return Err(BrainError::ScopeDenied(format!(
+                    "memory '{old_id}' in scope '{}' cannot be superseded from scope '{}'",
+                    old_mem.scope.canonical_key(),
+                    authorized_scope.unwrap_or(&memory.scope).canonical_key()
+                )));
+            }
             if !old_mem.status.can_transition_to(MemoryStatus::Superseded) {
                 return Err(BrainError::InvalidStateTransition {
                     from: old_mem.status.to_string(),
@@ -280,6 +326,14 @@ impl BrainStore {
                 params![old_id.as_str()],
             )
             .map_err(|e| BrainError::Storage(format!("failed to update FTS on supersede: {e}")))?;
+
+            tx.execute(
+                "DELETE FROM memory_embeddings WHERE memory_id = ?1",
+                params![old_id.as_str()],
+            )
+            .map_err(|e| {
+                BrainError::Storage(format!("failed to drop superseded embedding: {e}"))
+            })?;
 
             tx.execute(
                 "INSERT INTO memory_revisions (memory_id, revision, title, content, status, reason, recorded_at)
@@ -529,6 +583,18 @@ impl BrainStore {
         Ok(())
     }
 
+    /// Record that a memory was re-checked at `commit`, resetting its Git staleness baseline.
+    pub fn set_provenance_commit(&self, id: &MemoryId, commit: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE memories SET provenance_json = json_set(provenance_json, '$.commit', ?1)
+                 WHERE id = ?2",
+                params![commit, id.as_str()],
+            )
+            .map_err(|e| BrainError::Storage(format!("failed to update commit baseline: {e}")))?;
+        Ok(())
+    }
+
     /// Return the full revision history for a memory.
     pub fn memory_history(&self, id: &MemoryId) -> Result<Vec<MemoryRevision>> {
         let mut stmt = self
@@ -590,9 +656,9 @@ impl BrainStore {
         let keys = authorized_scope.authorized_read_keys();
         let placeholders = placeholders_for(keys.len());
         let status_clause = if include_historical {
-            ""
+            String::new()
         } else {
-            " AND status IN ('proposed', 'active', 'verified', 'disputed')"
+            format!(" AND {CURRENT_MEMORY_SQL}")
         };
         let sql = format!(
             "SELECT {MEMORY_COLUMNS}
@@ -843,8 +909,34 @@ impl BrainStore {
         Ok(matches)
     }
 
-    /// Expire memories whose `valid_until` has passed or whose `Working` TTL has elapsed.
+    /// Expire overdue memories across the **entire database** (daemon and admin maintenance only).
+    ///
+    /// Agent- and project-facing callers must use [`Self::sweep_expired_scoped`].
     pub fn sweep_expired(&mut self, working_ttl_hours: u64) -> Result<SweepReport> {
+        self.sweep_inner(None, working_ttl_hours)
+    }
+
+    /// Expire overdue memories visible from `authorized_scope`, never touching other projects.
+    pub fn sweep_expired_scoped(
+        &mut self,
+        authorized_scope: &MemoryScope,
+        working_ttl_hours: u64,
+    ) -> Result<SweepReport> {
+        self.sweep_inner(Some(authorized_scope), working_ttl_hours)
+    }
+
+    fn sweep_inner(
+        &mut self,
+        authorized_scope: Option<&MemoryScope>,
+        working_ttl_hours: u64,
+    ) -> Result<SweepReport> {
+        // Keeps the date arithmetic below in range for any caller-supplied value.
+        const MAX_TTL_HOURS: u64 = 24 * 365 * 100;
+        let working_ttl_hours = working_ttl_hours.min(MAX_TTL_HOURS);
+        let scope_keys =
+            serde_json::to_string(&authorized_scope.map(MemoryScope::authorized_read_keys))
+                .map_err(|e| BrainError::Serialization(e.to_string()))?;
+        let in_scope = "(?2 = 'null' OR scope_key IN (SELECT value FROM json_each(?2)))";
         let now = Utc::now();
         let now_s = now.to_rfc3339();
         let working_cutoff = (now
@@ -858,15 +950,16 @@ impl BrainStore {
 
         let expired_valid_until_ids: Vec<String> = {
             let mut stmt = tx
-                .prepare(
+                .prepare(&format!(
                     "SELECT id FROM memories
                      WHERE status IN ('proposed','active','verified','disputed')
                        AND valid_until IS NOT NULL
-                       AND valid_until <= ?1",
-                )
+                       AND valid_until <= ?1
+                       AND {in_scope}"
+                ))
                 .map_err(|e| BrainError::Storage(e.to_string()))?;
             let rows = stmt
-                .query_map(params![&now_s], |r| r.get::<_, String>(0))
+                .query_map(params![&now_s, &scope_keys], |r| r.get::<_, String>(0))
                 .map_err(|e| BrainError::Storage(e.to_string()))?;
             let mut ids = Vec::new();
             for row in rows {
@@ -877,15 +970,18 @@ impl BrainStore {
 
         let expired_working_ids: Vec<String> = if working_ttl_hours > 0 {
             let mut stmt = tx
-                .prepare(
+                .prepare(&format!(
                     "SELECT id FROM memories
                      WHERE status IN ('proposed','active','verified','disputed')
                        AND kind = 'working'
-                       AND updated_at <= ?1",
-                )
+                       AND updated_at <= ?1
+                       AND {in_scope}"
+                ))
                 .map_err(|e| BrainError::Storage(e.to_string()))?;
             let rows = stmt
-                .query_map(params![&working_cutoff], |r| r.get::<_, String>(0))
+                .query_map(params![&working_cutoff, &scope_keys], |r| {
+                    r.get::<_, String>(0)
+                })
                 .map_err(|e| BrainError::Storage(e.to_string()))?;
             let mut ids = Vec::new();
             for row in rows {
@@ -1071,7 +1167,7 @@ impl BrainStore {
              FROM memory_embeddings e
              JOIN memories m ON m.id = e.memory_id
              WHERE m.scope_key IN ({ph})
-               AND m.status IN ('proposed','active','verified','disputed')
+               AND {CURRENT_MEMORY_SQL}
                AND e.model = ?{}",
             keys.len() + 1
         );
@@ -1634,7 +1730,7 @@ impl BrainStore {
                 "SELECT COUNT(*) FROM memories WHERE scope_key IN ({ph})"
             ))?;
             let current = count(&format!(
-                "SELECT COUNT(*) FROM memories WHERE scope_key IN ({ph}) AND status IN ('proposed','active','verified','disputed')"
+                "SELECT COUNT(*) FROM memories WHERE scope_key IN ({ph}) AND {CURRENT_MEMORY_SQL}"
             ))?;
             let chk = count(&format!(
                 "SELECT COUNT(*) FROM checkpoints WHERE scope_key IN ({ph})"
@@ -1653,7 +1749,7 @@ impl BrainStore {
             let mut stmt = self
                     .conn
                     .prepare(&format!(
-                        "SELECT kind, COUNT(*) FROM memories WHERE scope_key IN ({ph}) AND status IN ('proposed','active','verified','disputed') GROUP BY kind"
+                        "SELECT kind, COUNT(*) FROM memories WHERE scope_key IN ({ph}) AND {CURRENT_MEMORY_SQL} GROUP BY kind"
                     ))
                     .map_err(|e| BrainError::Storage(e.to_string()))?;
             let rows = stmt
@@ -1684,9 +1780,9 @@ impl BrainStore {
                     .map_err(|e| BrainError::Storage(e.to_string()))
             };
             let total = count("SELECT COUNT(*) FROM memories")?;
-            let current = count(
-                "SELECT COUNT(*) FROM memories WHERE status IN ('proposed','active','verified','disputed')",
-            )?;
+            let current = count(&format!(
+                "SELECT COUNT(*) FROM memories WHERE {CURRENT_MEMORY_SQL}"
+            ))?;
             let chk = count("SELECT COUNT(*) FROM checkpoints")?;
             let hnd = count("SELECT COUNT(*) FROM handoffs")?;
             let cnf = count("SELECT COUNT(*) FROM memory_conflicts WHERE status = 'open'")?;
@@ -1694,9 +1790,11 @@ impl BrainStore {
 
             let mut by_kind = BTreeMap::new();
             let mut stmt = self
-                    .conn
-                    .prepare("SELECT kind, COUNT(*) FROM memories WHERE status IN ('proposed','active','verified','disputed') GROUP BY kind")
-                    .map_err(|e| BrainError::Storage(e.to_string()))?;
+                .conn
+                .prepare(&format!(
+                    "SELECT kind, COUNT(*) FROM memories WHERE {CURRENT_MEMORY_SQL} GROUP BY kind"
+                ))
+                .map_err(|e| BrainError::Storage(e.to_string()))?;
             let rows = stmt
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
                 .map_err(|e| BrainError::Storage(e.to_string()))?;
@@ -2084,6 +2182,10 @@ fn extract_memory_from_event(event: &EventEnvelope) -> Option<CreateMemoryReques
         EventKind::TestExecuted => {
             let passed = event.payload.get("passed").and_then(Value::as_bool)?;
             if passed {
+                return None;
+            }
+            // Without a test name or summary there is nothing useful to remember.
+            if event.payload.get("test").is_none() && event.payload.get("summary").is_none() {
                 return None;
             }
             let summary = event
