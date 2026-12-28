@@ -85,22 +85,15 @@ impl McpProcess {
 
 #[test]
 fn realistic_two_agent_cross_process_mcp_continuity_and_l2_evidence_drilldown() {
-    // Build or locate the compiled `brain` binary in target/debug.
-    let bin_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("target")
-        .join("debug")
-        .join(if cfg!(windows) { "brain.exe" } else { "brain" });
-    if !bin_path.exists() {
-        let status = Command::new("cargo")
-            .args(["build", "-p", "brain-cli", "--bin", "brain"])
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
+    // Cargo puts `brain` in the profile directory, somewhere above this test executable. Looking
+    // there, not in a fixed `target/debug`, avoids testing an outdated binary.
+    let test_exe = std::env::current_exe().unwrap();
+    let bin_path = test_exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(format!("brain{}", std::env::consts::EXE_SUFFIX)))
+        .find(|path| path.is_file())
+        .expect("`brain` is not built; run `cargo test --workspace` or `cargo build` first");
     let bin = bin_path.to_str().unwrap();
 
     let tmp = TempDir::new().unwrap();
