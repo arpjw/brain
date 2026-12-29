@@ -44,9 +44,19 @@ Repository identity is derived from Git; branches and worktrees have distinct sc
 
 ## Install
 
-Build from source with Rust 1.89 or newer (recent stable recommended), or use a platform archive from [GitHub Releases](https://github.com/arpjw/brain/releases) when available. Each release archive includes `brain`, its license and dependency notices; a separate `SHA256SUMS` download verifies the archives. Compare the downloaded archive's SHA-256 with the published checksum, extract it, and place the executable on your `PATH`.
+Build from source with Rust 1.89 or newer (recent stable recommended), or use a platform archive from [GitHub Releases](https://github.com/arpjw/brain/releases). Each release archive includes `brain`, its license and dependency notices; a separate `SHA256SUMS` download verifies the archives. Compare the downloaded archive's SHA-256 with the published checksum, extract it, and place the executable on your `PATH`.
 
 Supported release targets: Apple Silicon macOS, x86-64 Linux, and x86-64 Windows.
+
+The macOS binary is not signed with an Apple Developer ID or notarized, so macOS may block it when the archive was downloaded with a browser. After checking the checksum, clear the download flag on the extracted file:
+
+```sh
+xattr -d com.apple.quarantine ./brain
+```
+
+You can also allow it under System Settings > Privacy & Security, or build from source.
+
+To build from source:
 
 ```sh
 git clone https://github.com/arpjw/brain.git
